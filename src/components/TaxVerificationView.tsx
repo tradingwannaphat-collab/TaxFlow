@@ -1,6 +1,7 @@
 import React, { useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowUpDown,
   Check,
   ChevronDown,
   Download,
@@ -16,6 +17,7 @@ import {
 import type { TaxInvoice, VerifyStatus } from '../types/tax';
 import { VERIFY_STATUS_META, roundMoney } from '../types/tax';
 import {
+  compareInvoicesByDate,
   computeAuditFlags,
   deriveWeekNo,
   formatMoney,
@@ -83,6 +85,7 @@ interface TaxVerificationViewProps {
     >
   ) => Promise<void>;
   onDelete: (id: string) => Promise<void>;
+  onResequence?: () => Promise<void>;
   onStartHandoverWithSelected: (invoiceIds: string[]) => void;
   onLoadSample: () => Promise<void>;
   seeding: boolean;
@@ -103,6 +106,7 @@ export const TaxVerificationView: React.FC<TaxVerificationViewProps> = ({
   onQuickUpdate,
   onFullUpdate,
   onDelete,
+  onResequence,
   onStartHandoverWithSelected,
   onLoadSample,
   seeding,
@@ -114,6 +118,7 @@ export const TaxVerificationView: React.FC<TaxVerificationViewProps> = ({
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [deletingIds, setDeletingIds] = useState<Set<string>>(new Set());
+  const [resequencing, setResequencing] = useState(false);
   const [showExportMenu, setShowExportMenu] = useState(false);
   const [savedLayout, setSavedLayout] = useState<SavedExcelLayout | null>(() =>
     loadUploadedExcelLayout(companyId)
@@ -197,9 +202,28 @@ export const TaxVerificationView: React.FC<TaxVerificationViewProps> = ({
     return map;
   }, [invoices]);
 
+  // Always order invoices chronologically by date (oldest -> newest) with continuous 1..N sequence
+  const sortedInvoices = useMemo(
+    () => [...invoices].sort(compareInvoicesByDate),
+    [invoices]
+  );
+
+  const autoSeqMap = useMemo(() => {
+    const map = new Map<string, number>();
+    sortedInvoices.forEach((inv, idx) => {
+      map.set(inv.id, idx + 1);
+    });
+    return map;
+  }, [sortedInvoices]);
+
+  const needsResequence = useMemo(
+    () => sortedInvoices.some((inv, idx) => inv.seqNo !== idx + 1),
+    [sortedInvoices]
+  );
+
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return invoices.filter((inv) => {
+    return sortedInvoices.filter((inv) => {
       if (weekFilter !== 'all' && inv.weekNo !== weekFilter) return false;
       if (statusFilter === 'flagged') {
         if (inv.auditFlags.length === 0 && inv.verifyStatus !== 'issue') return false;
@@ -215,7 +239,7 @@ export const TaxVerificationView: React.FC<TaxVerificationViewProps> = ({
         inv.remarks.toLowerCase().includes(q)
       );
     });
-  }, [invoices, search, weekFilter, statusFilter]);
+  }, [sortedInvoices, search, weekFilter, statusFilter]);
 
   const filteredTotals = useMemo(() => {
     return {
@@ -629,6 +653,25 @@ export const TaxVerificationView: React.FC<TaxVerificationViewProps> = ({
               </div>
             )}
           </div>
+          {needsResequence && onResequence && (
+            <button
+              type="button"
+              disabled={resequencing}
+              onClick={async () => {
+                setResequencing(true);
+                try {
+                  await onResequence();
+                } finally {
+                  setResequencing(false);
+                }
+              }}
+              title="เรียงเลขลำดับ 1..N ตามวันที่และบันทึกลงระบบ"
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-[#1e3a5f] bg-white border border-slate-300 rounded-lg hover:bg-slate-50 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0"
+            >
+              <ArrowUpDown className="w-3.5 h-3.5" />
+              {resequencing ? 'กำลังเรียง...' : 'เรียงลำดับตามวันที่'}
+            </button>
+          )}
           <button
             type="button"
             onClick={openAddModal}
@@ -845,7 +888,9 @@ export const TaxVerificationView: React.FC<TaxVerificationViewProps> = ({
                       </td>
                       <td className="py-2.5 px-2 whitespace-nowrap font-mono tabular-nums text-slate-700">
                         <div>{inv.invoiceDate || '-'}</div>
-                        <div className="text-[11px] text-slate-400">W{inv.weekNo} · #{inv.seqNo}</div>
+                        <div className="text-[11px] text-slate-400">
+                          W{inv.weekNo} · #{autoSeqMap.get(inv.id) ?? inv.seqNo}
+                        </div>
                       </td>
                       <td className="py-2.5 px-2 whitespace-nowrap font-mono font-medium text-slate-900">
                         {inv.invoiceNo}

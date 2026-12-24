@@ -17,6 +17,7 @@ import {
   roundMoney,
 } from '../types/tax';
 import {
+  compareInvoicesByDate,
   computeAuditFlags,
   deriveWeekNo,
   formatPeriodLabel,
@@ -411,11 +412,12 @@ export function exportOfficialTaxReportExcel(
     ],
   ];
 
-  for (let i = 0; i < invoices.length; i++) {
-    const inv = invoices[i];
+  const sortedInvoices = [...invoices].sort(compareInvoicesByDate);
+  for (let i = 0; i < sortedInvoices.length; i++) {
+    const inv = sortedInvoices[i];
     const vendorHQ = !inv.branch || inv.branch.includes('สำนักงานใหญ่') || inv.branch === '00000';
     aoa.push([
-      inv.seqNo || i + 1,
+      i + 1,
       inv.invoiceDate,
       inv.invoiceNo,
       inv.vendorName,
@@ -522,13 +524,14 @@ export function exportUploadedFormatTaxExcel(
     layout.headers,
   ];
 
-  for (let i = 0; i < invoices.length; i++) {
-    const inv = invoices[i];
+  const sortedInvoices = [...invoices].sort(compareInvoicesByDate);
+  for (let i = 0; i < sortedInvoices.length; i++) {
+    const inv = sortedInvoices[i];
     const vendorHQ = !inv.branch || inv.branch.includes('สำนักงานใหญ่') || inv.branch === '00000';
     const rowValues: (string | number)[] = layout.columnFields.map((field) => {
       switch (field) {
         case 'seqNo':
-          return inv.seqNo || i + 1;
+          return i + 1;
         case 'invoiceDate':
           return inv.invoiceDate;
         case 'invoiceNo':
@@ -584,8 +587,9 @@ export function exportTaxSummaryExcel(
   period: string,
   titleSuffix = 'ทั้งหมด'
 ): void {
-  const sheetRows = invoices.map((inv, idx) => ({
-    ลำดับ: inv.seqNo || idx + 1,
+  const sortedInvoices = [...invoices].sort(compareInvoicesByDate);
+  const sheetRows = sortedInvoices.map((inv, idx) => ({
+    ลำดับ: idx + 1,
     สัปดาห์ที่: `W${inv.weekNo}`,
     วันที่ใบกำกับภาษี: inv.invoiceDate,
     เลขที่ใบกำกับภาษี: inv.invoiceNo,

@@ -174,6 +174,44 @@ export function derivePeriodFromThaiDate(dateStr: string, fallback: string): str
   return /^\d{4}-\d{2}$/.test(`${yyyy}-${mm}`) ? `${yyyy}-${mm}` : fallback;
 }
 
+export function getSortableDateKey(dateStr: string): number {
+  const s = (dateStr || '').trim();
+  if (!s) return Number.MAX_SAFE_INTEGER;
+  const dmy = /^(\d{1,2})[/-](\d{1,2})[/-](\d{2,4})/.exec(s);
+  if (dmy) {
+    const dd = parseInt(dmy[1], 10);
+    const mm = parseInt(dmy[2], 10);
+    let yyyy = parseInt(dmy[3], 10);
+    if (yyyy < 100) yyyy += 2500;
+    else if (yyyy < 2400) yyyy += 543;
+    return yyyy * 10000 + mm * 100 + dd;
+  }
+  const ymd = /^(\d{4})[/-](\d{1,2})[/-](\d{1,2})/.exec(s);
+  if (ymd) {
+    let yyyy = parseInt(ymd[1], 10);
+    if (yyyy < 2400) yyyy += 543;
+    const mm = parseInt(ymd[2], 10);
+    const dd = parseInt(ymd[3], 10);
+    return yyyy * 10000 + mm * 100 + dd;
+  }
+  return Number.MAX_SAFE_INTEGER;
+}
+
+export function compareInvoicesByDate(
+  a: Pick<TaxInvoice, 'invoiceDate' | 'invoiceNo' | 'seqNo'>,
+  b: Pick<TaxInvoice, 'invoiceDate' | 'invoiceNo' | 'seqNo'>
+): number {
+  const da = getSortableDateKey(a.invoiceDate);
+  const db = getSortableDateKey(b.invoiceDate);
+  if (da !== db) return da - db;
+  const noCmp = (a.invoiceNo || '').localeCompare(b.invoiceNo || '', 'th', {
+    numeric: true,
+    sensitivity: 'base',
+  });
+  if (noCmp !== 0) return noCmp;
+  return (a.seqNo || 0) - (b.seqNo || 0);
+}
+
 export interface AuditCandidate {
   invoiceNo: string;
   vendorTaxId: string;

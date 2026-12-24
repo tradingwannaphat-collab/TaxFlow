@@ -14,6 +14,7 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from './firebase';
+import { compareInvoicesByDate } from './audit';
 import type {
   BillingTracker,
   Company,
@@ -80,7 +81,7 @@ function sortCompanies(list: Company[]): Company[] {
 }
 
 function sortInvoices(list: TaxInvoice[]): TaxInvoice[] {
-  return [...list].sort((a, b) => a.seqNo - b.seqNo || a.invoiceNo.localeCompare(b.invoiceNo));
+  return [...list].sort(compareInvoicesByDate);
 }
 
 function sortBatches(list: HandoverBatch[]): HandoverBatch[] {
@@ -459,6 +460,45 @@ export async function deleteInvoice(id: string): Promise<void> {
     await deleteDoc(doc(db, 'taxInvoices', id));
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function resequenceCompanyPeriodInvoices(
+  uid: string,
+  period: string,
+  companyId: string
+): Promise<number> {
+  const targetCompanyId = safeCompanyId(companyId);
+  const allInPeriod = await fetchInvoices(uid, period);
+  const companyRows = allInPeriod
+    .filter((inv) => (inv.companyId || DEFAULT_COMPANY_ID) === targetCompanyId)
+    .sort(compareInvoicesByDate);
+
+  const updates: { id: string; seqNo: number }[] = [];
+  companyRows.forEach((inv, idx) => {
+    const expectedSeq = idx + 1;
+    if (inv.seqNo !== expectedSeq) {
+      updates.push({ id: inv.id, seqNo: expectedSeq });
+    }
+  });
+
+  if (updates.length === 0) return 0;
+
+  try {
+    for (let i = 0; i < updates.length; i += BATCH_CHUNK) {
+      const slice = updates.slice(i, i + BATCH_CHUNK);
+      const batch = writeBatch(db);
+      for (const u of slice) {
+        batch.update(doc(db, 'taxInvoices', u.id), {
+          seqNo: u.seqNo,
+          updatedAt: serverTimestamp(),
+        });
+      }
+      await batch.commit();
+    }
+    return updates.length;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, 'taxInvoices');
   }
 }
 

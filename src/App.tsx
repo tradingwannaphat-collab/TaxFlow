@@ -51,6 +51,7 @@ import {
   getLocalMigrationSummary,
   migrateLocalDataToCloud,
   recordSupplierPaymentPaid,
+  resequenceCompanyPeriodInvoices,
   saveCompanySettings,
   subscribeBillingTrackers,
   subscribeCompanies,
@@ -649,7 +650,8 @@ function WorkspaceApp({ user }: { user: User }) {
               loading={loadingData}
               onCreateInvoice={async (data) => {
                 await createInvoice({ ...data, companyId: activeCompany.id });
-                showToast('เพิ่มรายการภาษีซื้อแล้ว');
+                await resequenceCompanyPeriodInvoices(uid, activePeriod, activeCompany.id);
+                showToast('เพิ่มรายการและเรียงลำดับตามวันที่แล้ว');
               }}
               onBulkImport={async (creates, updates, skippedCount) => {
                 const [added, updated] = await Promise.all([
@@ -660,22 +662,37 @@ function WorkspaceApp({ user }: { user: User }) {
                     : Promise.resolve(0),
                   updates.length > 0 ? bulkUpdateInvoices(updates) : Promise.resolve(0),
                 ]);
+                await resequenceCompanyPeriodInvoices(uid, activePeriod, activeCompany.id);
                 const parts: string[] = [];
                 if (added > 0) parts.push(`เพิ่มใหม่ ${added}`);
                 if (updated > 0) parts.push(`อัปเดต ${updated}`);
                 if (skippedCount > 0) parts.push(`ข้ามซ้ำ ${skippedCount}`);
-                showToast(`นำเข้าไฟล์ Excel สำเร็จ: ${parts.join(' · ')} รายการ`);
+                showToast(`นำเข้าและเรียงลำดับวันที่แล้ว: ${parts.join(' · ')} รายการ`);
               }}
               onQuickUpdate={async (id, patch) => {
                 await updateInvoiceVerification(id, patch);
               }}
               onFullUpdate={async (id, patch) => {
                 await updateInvoiceFull(id, patch);
-                showToast('บันทึกการแก้ไขเรียบร้อยแล้ว');
+                await resequenceCompanyPeriodInvoices(uid, activePeriod, activeCompany.id);
+                showToast('บันทึกการแก้ไขและเรียงลำดับตามวันที่แล้ว');
               }}
               onDelete={async (id) => {
                 await deleteInvoice(id);
-                showToast('ลบรายการเรียบร้อยแล้ว');
+                await resequenceCompanyPeriodInvoices(uid, activePeriod, activeCompany.id);
+                showToast('ลบรายการและเรียงลำดับใหม่แล้ว');
+              }}
+              onResequence={async () => {
+                const updated = await resequenceCompanyPeriodInvoices(
+                  uid,
+                  activePeriod,
+                  activeCompany.id
+                );
+                showToast(
+                  updated > 0
+                    ? `จัดลำดับตามวันที่เรียบร้อยแล้ว (${updated} รายการ)`
+                    : 'ลำดับเรียงตามวันที่ถูกต้องอยู่แล้ว'
+                );
               }}
               onStartHandoverWithSelected={(ids) => {
                 setPreselectedHandoverIds(ids);
