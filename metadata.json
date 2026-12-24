@@ -1,0 +1,6 @@
+{
+  "name": "TaxFlow — ระบบตรวจสอบภาษีซื้อ ส่งมอบบัญชี และติดตามวางบิล",
+  "description": "ระบบนำเข้าและตรวจสอบรายงานภาษีซื้อจาก Excel จับคู่เอกสารรับสินค้า GRN สร้างใบนำส่งเอกสารรายสัปดาห์ให้ฝ่ายบัญชี และติดตามเปรียบเทียบยอดวางบิลประจำเดือน",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

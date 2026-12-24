@@ -1,0 +1,724 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net — default deny all
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ------------------------------------------------------------------
+    // Reusable Hardened Primitives
+    // ------------------------------------------------------------------
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string
+        && id.size() >= 1
+        && id.size() <= 128
+        && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidPeriod(period) {
+      return period is string
+        && period.size() == 7
+        && period.matches('^\\d{4}-\\d{2}$');
+    }
+
+    function isValidTaxId(taxId) {
+      return taxId is string
+        && taxId.size() <= 20
+        && (taxId == '' || taxId.matches('^[0-9\\-]{1,20}$'));
+    }
+
+    function isBoundedString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isValidAmount(val) {
+      return (val is int || val is float) && val >= -1000000000 && val <= 1000000000;
+    }
+
+    function isValidWeekNo(val) {
+      return val is int && val >= 1 && val <= 5;
+    }
+
+    function isValidAuditFlags(flags) {
+      return flags is list
+        && flags.size() <= 10
+        && (flags.size() == 0 || (flags[0] is string && flags[0].size() <= 120));
+    }
+
+    // ------------------------------------------------------------------
+    // Entity Validation Blueprints (no existing()/diff() inside helpers)
+    // ------------------------------------------------------------------
+    function isValidCompanySettings(data) {
+      return data.keys().hasAll([
+          'ownerId',
+          'companyName',
+          'taxId',
+          'branchCode',
+          'activePeriod',
+          'vatRate',
+          'purchasingLead',
+          'accountingLead',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId',
+          'companyName',
+          'taxId',
+          'branchCode',
+          'activePeriod',
+          'vatRate',
+          'purchasingLead',
+          'accountingLead',
+          'updatedAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && isBoundedString(data.companyName, 1, 200)
+        && data.taxId is string
+        && data.taxId.size() <= 20
+        && (data.taxId == '' || data.taxId.matches('^\\d{13}$'))
+        && isBoundedString(data.branchCode, 0, 30)
+        && isValidPeriod(data.activePeriod)
+        && (data.vatRate is int || data.vatRate is float)
+        && data.vatRate >= 0
+        && data.vatRate <= 20
+        && isBoundedString(data.purchasingLead, 0, 120)
+        && isBoundedString(data.accountingLead, 0, 120)
+        && data.updatedAt is timestamp
+        && data.updatedAt == request.time;
+    }
+
+    function isValidOptionalCompanyId(data) {
+      return !('companyId' in data) || isValidId(data.companyId);
+    }
+
+    function isValidCompany(data) {
+      return data.keys().hasAll([
+          'ownerId',
+          'name',
+          'taxId',
+          'branchCode',
+          'vatRate',
+          'purchasingLead',
+          'accountingLead',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId',
+          'name',
+          'taxId',
+          'branchCode',
+          'vatRate',
+          'purchasingLead',
+          'accountingLead',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && isBoundedString(data.name, 1, 200)
+        && data.taxId is string
+        && data.taxId.size() <= 20
+        && (data.taxId == '' || data.taxId.matches('^\\d{13}$'))
+        && isBoundedString(data.branchCode, 0, 40)
+        && (data.vatRate is int || data.vatRate is float)
+        && data.vatRate >= 0
+        && data.vatRate <= 20
+        && isBoundedString(data.purchasingLead, 0, 120)
+        && isBoundedString(data.accountingLead, 0, 120)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp
+        && data.updatedAt == request.time;
+    }
+
+    function isValidTaxInvoice(data) {
+      return data.keys().hasAll([
+          'ownerId',
+          'period',
+          'seqNo',
+          'invoiceDate',
+          'weekNo',
+          'invoiceNo',
+          'vendorName',
+          'vendorTaxId',
+          'branch',
+          'baseAmount',
+          'vatAmount',
+          'totalAmount',
+          'poGrnRef',
+          'hasPhysicalDoc',
+          'hasGrnDoc',
+          'verifyStatus',
+          'auditFlags',
+          'handoverBatchId',
+          'billingNoteDate',
+          'remarks',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId',
+          'period',
+          'seqNo',
+          'invoiceDate',
+          'weekNo',
+          'invoiceNo',
+          'vendorName',
+          'vendorTaxId',
+          'branch',
+          'baseAmount',
+          'vatAmount',
+          'totalAmount',
+          'poGrnRef',
+          'hasPhysicalDoc',
+          'hasGrnDoc',
+          'verifyStatus',
+          'auditFlags',
+          'handoverBatchId',
+          'billingNoteDate',
+          'remarks',
+          'companyId',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && isValidOptionalCompanyId(data)
+        && isValidPeriod(data.period)
+        && (data.seqNo is int || data.seqNo is float)
+        && data.seqNo >= 0
+        && data.seqNo <= 1000000
+        && isBoundedString(data.invoiceDate, 0, 20)
+        && isValidWeekNo(data.weekNo)
+        && isBoundedString(data.invoiceNo, 1, 80)
+        && isBoundedString(data.vendorName, 1, 200)
+        && isValidTaxId(data.vendorTaxId)
+        && isBoundedString(data.branch, 0, 40)
+        && isValidAmount(data.baseAmount)
+        && isValidAmount(data.vatAmount)
+        && isValidAmount(data.totalAmount)
+        && isBoundedString(data.poGrnRef, 0, 200)
+        && data.hasPhysicalDoc is bool
+        && data.hasGrnDoc is bool
+        && data.verifyStatus in ['pending', 'verified', 'issue', 'handed_over']
+        && isValidAuditFlags(data.auditFlags)
+        && (data.handoverBatchId == '' || isValidId(data.handoverBatchId))
+        && isBoundedString(data.billingNoteDate, 0, 20)
+        && isBoundedString(data.remarks, 0, 300)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp
+        && data.updatedAt == request.time;
+    }
+
+    function isValidHandoverBatch(data) {
+      return data.keys().hasAll([
+          'ownerId',
+          'batchNo',
+          'period',
+          'weekNo',
+          'handoverDate',
+          'senderName',
+          'receiverName',
+          'invoiceCount',
+          'totalBaseAmount',
+          'totalVatAmount',
+          'totalAmount',
+          'status',
+          'hasTaxInvoice',
+          'hasGrn',
+          'hasPo',
+          'hasBillingSlip',
+          'notes',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId',
+          'batchNo',
+          'period',
+          'weekNo',
+          'handoverDate',
+          'senderName',
+          'receiverName',
+          'invoiceCount',
+          'totalBaseAmount',
+          'totalVatAmount',
+          'totalAmount',
+          'status',
+          'hasTaxInvoice',
+          'hasGrn',
+          'hasPo',
+          'hasBillingSlip',
+          'notes',
+          'companyId',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && isValidOptionalCompanyId(data)
+        && isBoundedString(data.batchNo, 1, 60)
+        && isValidPeriod(data.period)
+        && isValidWeekNo(data.weekNo)
+        && isBoundedString(data.handoverDate, 0, 20)
+        && isBoundedString(data.senderName, 0, 120)
+        && isBoundedString(data.receiverName, 0, 120)
+        && data.invoiceCount is int
+        && data.invoiceCount >= 0
+        && data.invoiceCount <= 10000
+        && isValidAmount(data.totalBaseAmount)
+        && isValidAmount(data.totalVatAmount)
+        && isValidAmount(data.totalAmount)
+        && data.status in ['draft', 'submitted', 'acknowledged', 'returned']
+        && data.hasTaxInvoice is bool
+        && data.hasGrn is bool
+        && data.hasPo is bool
+        && data.hasBillingSlip is bool
+        && isBoundedString(data.notes, 0, 500)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp
+        && data.updatedAt == request.time;
+    }
+
+    function isValidBillingTracker(data) {
+      return data.keys().hasAll([
+          'ownerId',
+          'period',
+          'vendorName',
+          'vendorTaxId',
+          'creditTermDays',
+          'expectedBillingDate',
+          'forecastAmount',
+          'actualBillingDate',
+          'billingSlipNo',
+          'actualAmount',
+          'status',
+          'invoiceRefNote',
+          'remarks',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId',
+          'period',
+          'vendorName',
+          'vendorTaxId',
+          'creditTermDays',
+          'expectedBillingDate',
+          'forecastAmount',
+          'actualBillingDate',
+          'billingSlipNo',
+          'actualAmount',
+          'status',
+          'invoiceRefNote',
+          'remarks',
+          'companyId',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && isValidOptionalCompanyId(data)
+        && isValidPeriod(data.period)
+        && isBoundedString(data.vendorName, 1, 200)
+        && isValidTaxId(data.vendorTaxId)
+        && (data.creditTermDays is int || data.creditTermDays is float)
+        && data.creditTermDays >= 0
+        && data.creditTermDays <= 365
+        && isBoundedString(data.expectedBillingDate, 0, 20)
+        && isValidAmount(data.forecastAmount)
+        && isBoundedString(data.actualBillingDate, 0, 20)
+        && isBoundedString(data.billingSlipNo, 0, 80)
+        && isValidAmount(data.actualAmount)
+        && data.status in ['awaiting', 'matched', 'over', 'under', 'partial']
+        && isBoundedString(data.invoiceRefNote, 0, 200)
+        && isBoundedString(data.remarks, 0, 300)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp
+        && data.updatedAt == request.time;
+    }
+
+    function isValidSupplierPayment(data) {
+      return data.keys().hasAll([
+          'ownerId',
+          'period',
+          'vendorName',
+          'vendorTaxId',
+          'invoiceRef',
+          'dueDate',
+          'paymentDate',
+          'grossAmount',
+          'whtAmount',
+          'netAmount',
+          'paymentMethod',
+          'paymentRef',
+          'status',
+          'remarks',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId',
+          'period',
+          'vendorName',
+          'vendorTaxId',
+          'invoiceRef',
+          'dueDate',
+          'paymentDate',
+          'grossAmount',
+          'whtAmount',
+          'netAmount',
+          'paymentMethod',
+          'paymentRef',
+          'status',
+          'remarks',
+          'companyId',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && isValidOptionalCompanyId(data)
+        && isValidPeriod(data.period)
+        && isBoundedString(data.vendorName, 1, 200)
+        && isValidTaxId(data.vendorTaxId)
+        && isBoundedString(data.invoiceRef, 0, 200)
+        && isBoundedString(data.dueDate, 0, 20)
+        && isBoundedString(data.paymentDate, 0, 20)
+        && isValidAmount(data.grossAmount)
+        && isValidAmount(data.whtAmount)
+        && isValidAmount(data.netAmount)
+        && data.paymentMethod in ['transfer', 'cheque', 'cash', 'other']
+        && isBoundedString(data.paymentRef, 0, 120)
+        && data.status in ['pending', 'paid', 'partial', 'cancelled']
+        && isBoundedString(data.remarks, 0, 300)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp
+        && data.updatedAt == request.time;
+    }
+
+    // ------------------------------------------------------------------
+    // Collection: companies
+    // ------------------------------------------------------------------
+    match /companies/{companyId} {
+      allow get: if isSignedIn()
+        && isValidId(companyId)
+        && existing().ownerId == request.auth.uid;
+
+      allow list: if isSignedIn()
+        && existing().ownerId == request.auth.uid;
+
+      allow create: if isVerifiedUser()
+        && isValidId(companyId)
+        && isValidCompany(incoming())
+        && incoming().createdAt == request.time;
+
+      allow update: if isVerifiedUser()
+        && isValidId(companyId)
+        && isValidCompany(incoming())
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'name',
+          'taxId',
+          'branchCode',
+          'vatRate',
+          'purchasingLead',
+          'accountingLead',
+          'updatedAt'
+        ]);
+
+      allow delete: if isVerifiedUser()
+        && isValidId(companyId)
+        && existing().ownerId == request.auth.uid;
+    }
+
+    // ------------------------------------------------------------------
+    // Collection: companySettings
+    // ------------------------------------------------------------------
+    match /companySettings/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && userId == request.auth.uid;
+      allow list: if false;
+      allow create: if isVerifiedUser()
+        && isValidId(userId)
+        && userId == request.auth.uid
+        && isValidCompanySettings(incoming());
+      allow update: if isVerifiedUser()
+        && isValidId(userId)
+        && userId == request.auth.uid
+        && isValidCompanySettings(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'companyName',
+          'taxId',
+          'branchCode',
+          'activePeriod',
+          'vatRate',
+          'purchasingLead',
+          'accountingLead',
+          'updatedAt'
+        ]);
+      allow delete: if false;
+    }
+
+    // ------------------------------------------------------------------
+    // Collection: taxInvoices
+    // ------------------------------------------------------------------
+    match /taxInvoices/{invoiceId} {
+      allow get: if isSignedIn()
+        && isValidId(invoiceId)
+        && existing().ownerId == request.auth.uid;
+
+      allow list: if isSignedIn()
+        && existing().ownerId == request.auth.uid;
+
+      allow create: if isVerifiedUser()
+        && isValidId(invoiceId)
+        && isValidTaxInvoice(incoming())
+        && incoming().createdAt == request.time;
+
+      allow update: if isVerifiedUser()
+        && isValidId(invoiceId)
+        && isValidTaxInvoice(incoming())
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && (
+          // Action 1: Verification & Document Check
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'hasPhysicalDoc',
+            'hasGrnDoc',
+            'verifyStatus',
+            'auditFlags',
+            'weekNo',
+            'poGrnRef',
+            'billingNoteDate',
+            'remarks',
+            'updatedAt'
+          ])
+          ||
+          // Action 2: Full Invoice Correction
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'seqNo',
+            'invoiceDate',
+            'weekNo',
+            'invoiceNo',
+            'vendorName',
+            'vendorTaxId',
+            'branch',
+            'baseAmount',
+            'vatAmount',
+            'totalAmount',
+            'poGrnRef',
+            'hasPhysicalDoc',
+            'hasGrnDoc',
+            'verifyStatus',
+            'auditFlags',
+            'billingNoteDate',
+            'remarks',
+            'updatedAt'
+          ])
+          ||
+          // Action 3: Assign or Remove Handover Batch
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'handoverBatchId',
+            'verifyStatus',
+            'updatedAt'
+          ])
+        );
+
+      allow delete: if isVerifiedUser()
+        && isValidId(invoiceId)
+        && existing().ownerId == request.auth.uid;
+    }
+
+    // ------------------------------------------------------------------
+    // Collection: handoverBatches
+    // ------------------------------------------------------------------
+    match /handoverBatches/{batchId} {
+      allow get: if isSignedIn()
+        && isValidId(batchId)
+        && existing().ownerId == request.auth.uid;
+
+      allow list: if isSignedIn()
+        && existing().ownerId == request.auth.uid;
+
+      allow create: if isVerifiedUser()
+        && isValidId(batchId)
+        && isValidHandoverBatch(incoming())
+        && incoming().createdAt == request.time
+        && incoming().status in ['draft', 'submitted'];
+
+      allow update: if isVerifiedUser()
+        && isValidId(batchId)
+        && isValidHandoverBatch(incoming())
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && existing().status != 'acknowledged'
+        && (
+          // Action 1: Edit draft/returned batch metadata & totals
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'handoverDate',
+            'senderName',
+            'receiverName',
+            'invoiceCount',
+            'totalBaseAmount',
+            'totalVatAmount',
+            'totalAmount',
+            'hasTaxInvoice',
+            'hasGrn',
+            'hasPo',
+            'hasBillingSlip',
+            'notes',
+            'updatedAt'
+          ])
+          ||
+          // Action 2: Transition handover status
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'status',
+            'notes',
+            'updatedAt'
+          ])
+        );
+
+      allow delete: if isVerifiedUser()
+        && isValidId(batchId)
+        && existing().ownerId == request.auth.uid
+        && existing().status != 'acknowledged';
+    }
+
+    // ------------------------------------------------------------------
+    // Collection: billingTrackers
+    // ------------------------------------------------------------------
+    match /billingTrackers/{trackerId} {
+      allow get: if isSignedIn()
+        && isValidId(trackerId)
+        && existing().ownerId == request.auth.uid;
+
+      allow list: if isSignedIn()
+        && existing().ownerId == request.auth.uid;
+
+      allow create: if isVerifiedUser()
+        && isValidId(trackerId)
+        && isValidBillingTracker(incoming())
+        && incoming().createdAt == request.time;
+
+      allow update: if isVerifiedUser()
+        && isValidId(trackerId)
+        && isValidBillingTracker(incoming())
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && (
+          // Action 1: Record actual billing document received
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'actualBillingDate',
+            'billingSlipNo',
+            'actualAmount',
+            'status',
+            'remarks',
+            'updatedAt'
+          ])
+          ||
+          // Action 2: Edit forecast or vendor metadata
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'vendorName',
+            'vendorTaxId',
+            'creditTermDays',
+            'expectedBillingDate',
+            'forecastAmount',
+            'actualBillingDate',
+            'billingSlipNo',
+            'actualAmount',
+            'status',
+            'invoiceRefNote',
+            'remarks',
+            'updatedAt'
+          ])
+        );
+
+      allow delete: if isVerifiedUser()
+        && isValidId(trackerId)
+        && existing().ownerId == request.auth.uid;
+    }
+
+    // ------------------------------------------------------------------
+    // Collection: supplierPayments
+    // ------------------------------------------------------------------
+    match /supplierPayments/{paymentId} {
+      allow get: if isSignedIn()
+        && isValidId(paymentId)
+        && existing().ownerId == request.auth.uid;
+
+      allow list: if isSignedIn()
+        && existing().ownerId == request.auth.uid;
+
+      allow create: if isVerifiedUser()
+        && isValidId(paymentId)
+        && isValidSupplierPayment(incoming())
+        && incoming().createdAt == request.time;
+
+      allow update: if isVerifiedUser()
+        && isValidId(paymentId)
+        && isValidSupplierPayment(incoming())
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && (
+          // Action 1: Mark supplier paid / record payment slip
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'paymentDate',
+            'whtAmount',
+            'netAmount',
+            'paymentMethod',
+            'paymentRef',
+            'status',
+            'remarks',
+            'updatedAt'
+          ])
+          ||
+          // Action 2: Edit full payment record
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'vendorName',
+            'vendorTaxId',
+            'invoiceRef',
+            'dueDate',
+            'paymentDate',
+            'grossAmount',
+            'whtAmount',
+            'netAmount',
+            'paymentMethod',
+            'paymentRef',
+            'status',
+            'remarks',
+            'updatedAt'
+          ])
+        );
+
+      allow delete: if isVerifiedUser()
+        && isValidId(paymentId)
+        && existing().ownerId == request.auth.uid;
+    }
+  }
+}

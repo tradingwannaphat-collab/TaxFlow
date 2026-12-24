@@ -1,0 +1,504 @@
+{
+  "entities": {
+    "Company": {
+      "title": "Company",
+      "description": "Separate legal entity / company workspace owned by a user.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "taxId": {
+          "type": "string",
+          "maxLength": 20,
+          "pattern": "^(\\d{13})?$"
+        },
+        "branchCode": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "vatRate": {
+          "type": "number"
+        },
+        "purchasingLead": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "accountingLead": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "name", "taxId", "branchCode", "vatRate", "purchasingLead", "accountingLead", "createdAt", "updatedAt"]
+    },
+    "CompanySettings": {
+      "title": "CompanySettings",
+      "description": "Company header metadata and active tax reporting period owned by a user.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "companyName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "taxId": {
+          "type": "string",
+          "maxLength": 20,
+          "pattern": "^(\\d{13})?$"
+        },
+        "branchCode": {
+          "type": "string",
+          "maxLength": 30
+        },
+        "activePeriod": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}$"
+        },
+        "vatRate": {
+          "type": "number"
+        },
+        "purchasingLead": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "accountingLead": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "companyName", "taxId", "branchCode", "activePeriod", "vatRate", "purchasingLead", "accountingLead", "updatedAt"]
+    },
+    "TaxInvoice": {
+      "title": "TaxInvoice",
+      "description": "Input tax invoice row imported from Excel or entered manually for verification and handover.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "period": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}$"
+        },
+        "seqNo": {
+          "type": "number"
+        },
+        "invoiceDate": {
+          "type": "string",
+          "maxLength": 20
+        },
+        "weekNo": {
+          "type": "number"
+        },
+        "invoiceNo": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "vendorName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "vendorTaxId": {
+          "type": "string",
+          "maxLength": 20
+        },
+        "branch": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "baseAmount": {
+          "type": "number"
+        },
+        "vatAmount": {
+          "type": "number"
+        },
+        "totalAmount": {
+          "type": "number"
+        },
+        "poGrnRef": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "hasPhysicalDoc": {
+          "type": "boolean"
+        },
+        "hasGrnDoc": {
+          "type": "boolean"
+        },
+        "verifyStatus": {
+          "type": "string",
+          "enum": ["pending", "verified", "issue", "handed_over"]
+        },
+        "auditFlags": {
+          "type": "array"
+        },
+        "handoverBatchId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "billingNoteDate": {
+          "type": "string",
+          "maxLength": 20
+        },
+        "remarks": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "period",
+        "seqNo",
+        "invoiceDate",
+        "weekNo",
+        "invoiceNo",
+        "vendorName",
+        "vendorTaxId",
+        "branch",
+        "baseAmount",
+        "vatAmount",
+        "totalAmount",
+        "poGrnRef",
+        "hasPhysicalDoc",
+        "hasGrnDoc",
+        "verifyStatus",
+        "auditFlags",
+        "handoverBatchId",
+        "billingNoteDate",
+        "remarks",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "HandoverBatch": {
+      "title": "HandoverBatch",
+      "description": "Weekly document handover cover sheet transferred from Purchasing to Accounting.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "batchNo": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "period": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}$"
+        },
+        "weekNo": {
+          "type": "number"
+        },
+        "handoverDate": {
+          "type": "string",
+          "maxLength": 20
+        },
+        "senderName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "receiverName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "invoiceCount": {
+          "type": "number"
+        },
+        "totalBaseAmount": {
+          "type": "number"
+        },
+        "totalVatAmount": {
+          "type": "number"
+        },
+        "totalAmount": {
+          "type": "number"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["draft", "submitted", "acknowledged", "returned"]
+        },
+        "hasTaxInvoice": {
+          "type": "boolean"
+        },
+        "hasGrn": {
+          "type": "boolean"
+        },
+        "hasPo": {
+          "type": "boolean"
+        },
+        "hasBillingSlip": {
+          "type": "boolean"
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "batchNo",
+        "period",
+        "weekNo",
+        "handoverDate",
+        "senderName",
+        "receiverName",
+        "invoiceCount",
+        "totalBaseAmount",
+        "totalVatAmount",
+        "totalAmount",
+        "status",
+        "hasTaxInvoice",
+        "hasGrn",
+        "hasPo",
+        "hasBillingSlip",
+        "notes",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "BillingTracker": {
+      "title": "BillingTracker",
+      "description": "Monthly vendor billing forecast compared against actual submitted billing documents.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "period": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}$"
+        },
+        "vendorName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "vendorTaxId": {
+          "type": "string",
+          "maxLength": 20
+        },
+        "creditTermDays": {
+          "type": "number"
+        },
+        "expectedBillingDate": {
+          "type": "string",
+          "maxLength": 20
+        },
+        "forecastAmount": {
+          "type": "number"
+        },
+        "actualBillingDate": {
+          "type": "string",
+          "maxLength": 20
+        },
+        "billingSlipNo": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "actualAmount": {
+          "type": "number"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["awaiting", "matched", "over", "under", "partial"]
+        },
+        "invoiceRefNote": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "remarks": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "period",
+        "vendorName",
+        "vendorTaxId",
+        "creditTermDays",
+        "expectedBillingDate",
+        "forecastAmount",
+        "actualBillingDate",
+        "billingSlipNo",
+        "actualAmount",
+        "status",
+        "invoiceRefNote",
+        "remarks",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SupplierPayment": {
+      "title": "SupplierPayment",
+      "description": "Supplier payment summary tracking which suppliers have been paid, payment date, reference, and withholding tax.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "period": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}$"
+        },
+        "vendorName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "vendorTaxId": {
+          "type": "string",
+          "maxLength": 20
+        },
+        "invoiceRef": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "dueDate": {
+          "type": "string",
+          "maxLength": 20
+        },
+        "paymentDate": {
+          "type": "string",
+          "maxLength": 20
+        },
+        "grossAmount": {
+          "type": "number"
+        },
+        "whtAmount": {
+          "type": "number"
+        },
+        "netAmount": {
+          "type": "number"
+        },
+        "paymentMethod": {
+          "type": "string",
+          "enum": ["transfer", "cheque", "cash", "other"]
+        },
+        "paymentRef": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "paid", "partial", "cancelled"]
+        },
+        "remarks": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "period",
+        "vendorName",
+        "vendorTaxId",
+        "invoiceRef",
+        "dueDate",
+        "paymentDate",
+        "grossAmount",
+        "whtAmount",
+        "netAmount",
+        "paymentMethod",
+        "paymentRef",
+        "status",
+        "remarks",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/companies/{companyId}": {
+      "schema": { "$ref": "#/entities/Company" },
+      "description": "Owner-scoped company profiles for multi-company separation."
+    },
+    "/companySettings/{userId}": {
+      "schema": { "$ref": "#/entities/CompanySettings" },
+      "description": "Per-user company configuration and active tax month period."
+    },
+    "/taxInvoices/{invoiceId}": {
+      "schema": { "$ref": "#/entities/TaxInvoice" },
+      "description": "Owner-scoped input tax invoice rows imported from Excel or added manually."
+    },
+    "/handoverBatches/{batchId}": {
+      "schema": { "$ref": "#/entities/HandoverBatch" },
+      "description": "Owner-scoped weekly purchasing-to-accounting document handover batches."
+    },
+    "/billingTrackers/{trackerId}": {
+      "schema": { "$ref": "#/entities/BillingTracker" },
+      "description": "Owner-scoped monthly vendor billing forecasts vs actual received billing documents."
+    },
+    "/supplierPayments/{paymentId}": {
+      "schema": { "$ref": "#/entities/SupplierPayment" },
+      "description": "Owner-scoped supplier payment records tracking paid status, payment dates, and references."
+    }
+  }
+}
