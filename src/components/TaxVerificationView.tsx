@@ -113,6 +113,7 @@ export const TaxVerificationView: React.FC<TaxVerificationViewProps> = ({
   const [weekFilter, setWeekFilter] = useState<number | 'all'>('all');
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [deletingIds, setDeletingIds] = useState<Set<string>>(new Set());
   const [showExportMenu, setShowExportMenu] = useState(false);
   const [savedLayout, setSavedLayout] = useState<SavedExcelLayout | null>(() =>
     loadUploadedExcelLayout(companyId)
@@ -926,8 +927,20 @@ export const TaxVerificationView: React.FC<TaxVerificationViewProps> = ({
                           </button>
                           <button
                             type="button"
-                            disabled={isLocked}
-                            onClick={() => onDelete(inv.id)}
+                            disabled={isLocked || deletingIds.has(inv.id)}
+                            onClick={async () => {
+                              if (deletingIds.has(inv.id)) return;
+                              setDeletingIds((prev) => new Set(prev).add(inv.id));
+                              try {
+                                await onDelete(inv.id);
+                              } finally {
+                                setDeletingIds((prev) => {
+                                  const next = new Set(prev);
+                                  next.delete(inv.id);
+                                  return next;
+                                });
+                              }
+                            }}
                             className="p-1.5 text-slate-400 hover:text-red-700 rounded hover:bg-red-50 disabled:opacity-30"
                             title="ลบรายการ"
                           >

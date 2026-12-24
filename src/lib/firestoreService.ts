@@ -5,6 +5,7 @@ import {
   getDoc,
   getDocs,
   limit,
+  onSnapshot,
   query,
   serverTimestamp,
   setDoc,
@@ -30,32 +31,105 @@ import {
   roundMoney,
 } from '../types/tax';
 
-const COL_COMPANIES = 'companies';
-const COL_SETTINGS = 'companySettings';
-const COL_INVOICES = 'taxInvoices';
-const COL_BATCHES = 'handoverBatches';
-const COL_BILLING = 'billingTrackers';
-const COL_PAYMENTS = 'supplierPayments';
+const KEY_COMPANIES = 'taxflow_db_companies';
+const KEY_SETTINGS = 'taxflow_db_settings';
+const KEY_INVOICES = 'taxflow_db_invoices';
+const KEY_BATCHES = 'taxflow_db_batches';
+const KEY_BILLING = 'taxflow_db_billing';
+const KEY_PAYMENTS = 'taxflow_db_payments';
+
+const LIST_LIMIT = 500;
+const BATCH_CHUNK = 400;
 
 function safeCompanyId(id?: string): string {
   const cleaned = clipStr(id || DEFAULT_COMPANY_ID, 128).replace(/[^a-zA-Z0-9_-]/g, '');
   return cleaned || DEFAULT_COMPANY_ID;
 }
 
+function makeSafeId(prefix: string): string {
+  const rand = Math.random().toString(36).slice(2, 10);
+  return `${prefix}-${Date.now()}-${rand}`.replace(/[^a-zA-Z0-9_-]/g, '');
+}
+
+function cleanDocId(id: string | undefined, fallbackPrefix: string): string {
+  const cleaned = String(id || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 128);
+  return cleaned || makeSafeId(fallbackPrefix);
+}
+
+function cleanPeriod(period?: string): string {
+  return period && /^\d{4}-\d{2}$/.test(period) ? period : '2569-12';
+}
+
+function cleanCompanyTaxId(raw?: string): string {
+  const digits = String(raw || '').replace(/\D/g, '');
+  return digits.length === 13 ? digits : '';
+}
+
+function sanitizeAuditFlags(flags?: string[]): string[] {
+  return (flags || [])
+    .slice(0, FIELD_LIMITS.auditFlagsMax)
+    .map((f) => clipStr(f, FIELD_LIMITS.auditFlagLen));
+}
+
+function cleanBatchId(id?: string): string {
+  return clipStr(id || '', 128).replace(/[^a-zA-Z0-9_-]/g, '');
+}
+
+function sortCompanies(list: Company[]): Company[] {
+  return [...list].sort((a, b) => a.name.localeCompare(b.name, 'th'));
+}
+
+function sortInvoices(list: TaxInvoice[]): TaxInvoice[] {
+  return [...list].sort((a, b) => a.seqNo - b.seqNo || a.invoiceNo.localeCompare(b.invoiceNo));
+}
+
+function sortBatches(list: HandoverBatch[]): HandoverBatch[] {
+  return [...list].sort((a, b) => b.batchNo.localeCompare(a.batchNo));
+}
+
+function sortBillings(list: BillingTracker[]): BillingTracker[] {
+  return [...list].sort((a, b) => b.forecastAmount - a.forecastAmount);
+}
+
+function sortPayments(list: SupplierPayment[]): SupplierPayment[] {
+  return [...list].sort((a, b) => {
+    if (a.status === 'paid' && b.status !== 'paid') return -1;
+    if (a.status !== 'paid' && b.status === 'paid') return 1;
+    return (b.paymentDate || b.dueDate).localeCompare(a.paymentDate || a.dueDate);
+  });
+}
+
+// ------------------------------------------------------------------
+// Companies
+// ------------------------------------------------------------------
 export async function fetchCompanies(uid: string): Promise<Company[]> {
+  const path = 'companies';
   try {
-    const q = query(
-      collection(db, COL_COMPANIES),
-      where('ownerId', '==', uid),
-      limit(50)
-    );
+    const q = query(collection(db, path), where('ownerId', '==', uid), limit(100));
     const snap = await getDocs(q);
-    return snap.docs
-      .map((d) => ({ id: d.id, ...(d.data() as Omit<Company, 'id'>) }) as Company)
-      .sort((a, b) => a.name.localeCompare(b.name, 'th'));
+    return sortCompanies(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Company, 'id'>) })));
   } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, COL_COMPANIES);
+    handleFirestoreError(error, OperationType.LIST, path);
   }
+}
+
+export function subscribeCompanies(
+  uid: string,
+  onData: (companies: Company[]) => void
+): () => void {
+  const path = 'companies';
+  const q = query(collection(db, path), where('ownerId', '==', uid), limit(100));
+  return onSnapshot(
+    q,
+    (snap) => {
+      onData(
+        sortCompanies(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Company, 'id'>) })))
+      );
+    },
+    (error) => {
+      handleFirestoreError(error, OperationType.LIST, path);
+    }
+  );
 }
 
 export async function createCompany(
@@ -63,11 +137,11 @@ export async function createCompany(
   data: Omit<Company, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>
 ): Promise<Company> {
   const id = makeSafeId('comp');
-  const rawTax = data.taxId.replace(/\D/g, '');
+  const path = `companies/${id}`;
   const payload = {
     ownerId: uid,
     name: clipStr(data.name || 'บริษัทใหม่', FIELD_LIMITS.companyName),
-    taxId: rawTax.length === 13 ? rawTax : '',
+    taxId: cleanCompanyTaxId(data.taxId),
     branchCode: clipStr(data.branchCode || '00000 (สำนักงานใหญ่)', 40),
     vatRate: Math.min(20, Math.max(0, Number(data.vatRate) || 7)),
     purchasingLead: clipStr(data.purchasingLead || 'ฝ่ายจัดซื้อ', FIELD_LIMITS.leadName),
@@ -76,7 +150,7 @@ export async function createCompany(
     updatedAt: serverTimestamp(),
   };
   try {
-    await setDoc(doc(db, COL_COMPANIES, id), payload);
+    await setDoc(doc(db, 'companies', id), payload);
     return {
       id,
       ownerId: uid,
@@ -86,9 +160,11 @@ export async function createCompany(
       vatRate: payload.vatRate,
       purchasingLead: payload.purchasingLead,
       accountingLead: payload.accountingLead,
+      createdAt: new Date(),
+      updatedAt: new Date(),
     };
   } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, `${COL_COMPANIES}/${id}`);
+    handleFirestoreError(error, OperationType.CREATE, path);
   }
 }
 
@@ -96,11 +172,11 @@ export async function updateCompanyProfile(
   companyId: string,
   data: Omit<Company, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>
 ): Promise<void> {
-  const rawTax = data.taxId.replace(/\D/g, '');
+  const path = `companies/${companyId}`;
   try {
-    await updateDoc(doc(db, COL_COMPANIES, companyId), {
+    await updateDoc(doc(db, 'companies', companyId), {
       name: clipStr(data.name || 'บริษัท', FIELD_LIMITS.companyName),
-      taxId: rawTax.length === 13 ? rawTax : '',
+      taxId: cleanCompanyTaxId(data.taxId),
       branchCode: clipStr(data.branchCode || '00000 (สำนักงานใหญ่)', 40),
       vatRate: Math.min(20, Math.max(0, Number(data.vatRate) || 7)),
       purchasingLead: clipStr(data.purchasingLead || 'ฝ่ายจัดซื้อ', FIELD_LIMITS.leadName),
@@ -108,23 +184,22 @@ export async function updateCompanyProfile(
       updatedAt: serverTimestamp(),
     });
   } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, `${COL_COMPANIES}/${companyId}`);
+    handleFirestoreError(error, OperationType.UPDATE, path);
   }
 }
 
 export async function deleteCompanyProfile(companyId: string): Promise<void> {
+  const path = `companies/${companyId}`;
   try {
-    await deleteDoc(doc(db, COL_COMPANIES, companyId));
+    await deleteDoc(doc(db, 'companies', companyId));
   } catch (error) {
-    handleFirestoreError(error, OperationType.DELETE, `${COL_COMPANIES}/${companyId}`);
+    handleFirestoreError(error, OperationType.DELETE, path);
   }
 }
 
-function makeSafeId(prefix: string): string {
-  const rand = Math.random().toString(36).slice(2, 10);
-  return `${prefix}-${Date.now()}-${rand}`.replace(/[^a-zA-Z0-9_-]/g, '');
-}
-
+// ------------------------------------------------------------------
+// Company Settings
+// ------------------------------------------------------------------
 export function defaultCompanySettings(ownerId: string): CompanySettings {
   return {
     ownerId,
@@ -139,13 +214,11 @@ export function defaultCompanySettings(ownerId: string): CompanySettings {
 }
 
 export async function fetchCompanySettings(uid: string): Promise<CompanySettings> {
-  const path = `${COL_SETTINGS}/${uid}`;
+  const path = `companySettings/${uid}`;
   try {
-    const snap = await getDoc(doc(db, COL_SETTINGS, uid));
-    if (!snap.exists()) {
-      return defaultCompanySettings(uid);
-    }
-    const data = snap.data() as CompanySettings;
+    const snap = await getDoc(doc(db, 'companySettings', uid));
+    if (!snap.exists()) return defaultCompanySettings(uid);
+    const data = snap.data() as Partial<CompanySettings>;
     return { ...defaultCompanySettings(uid), ...data, ownerId: uid };
   } catch (error) {
     handleFirestoreError(error, OperationType.GET, path);
@@ -156,64 +229,35 @@ export async function saveCompanySettings(
   uid: string,
   settings: Omit<CompanySettings, 'ownerId' | 'updatedAt'>
 ): Promise<void> {
-  const path = `${COL_SETTINGS}/${uid}`;
-  const rawTax = settings.taxId.replace(/\D/g, '');
-  const safeTax = rawTax.length === 13 ? rawTax : '';
+  const path = `companySettings/${uid}`;
   const payload = {
     ownerId: uid,
     companyName: clipStr(settings.companyName || 'บริษัทของฉัน', FIELD_LIMITS.companyName),
-    taxId: safeTax,
+    taxId: cleanCompanyTaxId(settings.taxId),
     branchCode: clipStr(settings.branchCode, FIELD_LIMITS.branchCode),
-    activePeriod: /^\d{4}-\d{2}$/.test(settings.activePeriod)
-      ? settings.activePeriod
-      : '2569-12',
+    activePeriod: cleanPeriod(settings.activePeriod),
     vatRate: Math.min(20, Math.max(0, Number(settings.vatRate) || 7)),
     purchasingLead: clipStr(settings.purchasingLead, FIELD_LIMITS.leadName),
     accountingLead: clipStr(settings.accountingLead, FIELD_LIMITS.leadName),
     updatedAt: serverTimestamp(),
   };
-
   try {
-    const existing = await getDoc(doc(db, COL_SETTINGS, uid));
-    if (existing.exists()) {
-      const { ownerId: _omit, ...updatePayload } = payload;
-      await updateDoc(doc(db, COL_SETTINGS, uid), updatePayload);
-    } else {
-      await setDoc(doc(db, COL_SETTINGS, uid), payload);
-    }
+    await setDoc(doc(db, 'companySettings', uid), payload);
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }
 }
 
-export async function fetchInvoices(
-  uid: string,
-  period: string
-): Promise<TaxInvoice[]> {
-  try {
-    const q = query(
-      collection(db, COL_INVOICES),
-      where('ownerId', '==', uid),
-      where('period', '==', period),
-      limit(500)
-    );
-    const snap = await getDocs(q);
-    const list = snap.docs.map(
-      (d) => ({ id: d.id, ...(d.data() as Omit<TaxInvoice, 'id'>) }) as TaxInvoice
-    );
-    return list.sort((a, b) => a.seqNo - b.seqNo || a.invoiceNo.localeCompare(b.invoiceNo));
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, COL_INVOICES);
-  }
-}
-
+// ------------------------------------------------------------------
+// Tax Invoices
+// ------------------------------------------------------------------
 function sanitizeInvoiceCore(
   data: Omit<TaxInvoice, 'id' | 'createdAt' | 'updatedAt'>
 ) {
   return {
     ownerId: data.ownerId,
     companyId: safeCompanyId(data.companyId),
-    period: /^\d{4}-\d{2}$/.test(data.period) ? data.period : '2569-12',
+    period: cleanPeriod(data.period),
     seqNo: Math.max(0, Math.round(Number(data.seqNo) || 0)),
     invoiceDate: clipStr(data.invoiceDate, FIELD_LIMITS.invoiceDate),
     weekNo: clampWeek(data.weekNo),
@@ -228,31 +272,73 @@ function sanitizeInvoiceCore(
     hasPhysicalDoc: Boolean(data.hasPhysicalDoc),
     hasGrnDoc: Boolean(data.hasGrnDoc),
     verifyStatus: data.verifyStatus,
-    auditFlags: (data.auditFlags || [])
-      .slice(0, FIELD_LIMITS.auditFlagsMax)
-      .map((f) => clipStr(f, FIELD_LIMITS.auditFlagLen)),
-    handoverBatchId: clipStr(data.handoverBatchId || '', 128).replace(
-      /[^a-zA-Z0-9_-]/g,
-      ''
-    ),
+    auditFlags: sanitizeAuditFlags(data.auditFlags),
+    handoverBatchId: cleanBatchId(data.handoverBatchId),
     billingNoteDate: clipStr(data.billingNoteDate, FIELD_LIMITS.invoiceDate),
     remarks: clipStr(data.remarks, FIELD_LIMITS.remarks),
   };
+}
+
+export async function fetchInvoices(
+  uid: string,
+  period: string
+): Promise<TaxInvoice[]> {
+  const path = 'taxInvoices';
+  try {
+    const q = query(
+      collection(db, path),
+      where('ownerId', '==', uid),
+      where('period', '==', period),
+      limit(LIST_LIMIT)
+    );
+    const snap = await getDocs(q);
+    return sortInvoices(
+      snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<TaxInvoice, 'id'>) }))
+    );
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export function subscribeInvoices(
+  uid: string,
+  period: string,
+  onData: (rows: TaxInvoice[]) => void
+): () => void {
+  const path = 'taxInvoices';
+  const q = query(
+    collection(db, path),
+    where('ownerId', '==', uid),
+    where('period', '==', period),
+    limit(LIST_LIMIT)
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      onData(
+        sortInvoices(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<TaxInvoice, 'id'>) })))
+      );
+    },
+    (error) => {
+      handleFirestoreError(error, OperationType.LIST, path);
+    }
+  );
 }
 
 export async function createInvoice(
   data: Omit<TaxInvoice, 'id' | 'createdAt' | 'updatedAt'>
 ): Promise<string> {
   const id = makeSafeId('inv');
+  const path = `taxInvoices/${id}`;
   try {
-    await setDoc(doc(db, COL_INVOICES, id), {
+    await setDoc(doc(db, 'taxInvoices', id), {
       ...sanitizeInvoiceCore(data),
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
     return id;
   } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, `${COL_INVOICES}/${id}`);
+    handleFirestoreError(error, OperationType.CREATE, path);
   }
 }
 
@@ -261,25 +347,22 @@ export async function bulkCreateInvoices(
 ): Promise<number> {
   if (items.length === 0) return 0;
   try {
-    const chunkSize = 350;
-    let total = 0;
-    for (let i = 0; i < items.length; i += chunkSize) {
+    for (let i = 0; i < items.length; i += BATCH_CHUNK) {
+      const slice = items.slice(i, i + BATCH_CHUNK);
       const batch = writeBatch(db);
-      const chunk = items.slice(i, i + chunkSize);
-      for (const item of chunk) {
+      for (const item of slice) {
         const id = makeSafeId('inv');
-        batch.set(doc(db, COL_INVOICES, id), {
+        batch.set(doc(db, 'taxInvoices', id), {
           ...sanitizeInvoiceCore(item),
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
       }
       await batch.commit();
-      total += chunk.length;
     }
-    return total;
+    return items.length;
   } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, COL_INVOICES);
+    handleFirestoreError(error, OperationType.WRITE, 'taxInvoices');
   }
 }
 
@@ -294,41 +377,37 @@ export async function bulkUpdateInvoices(
 ): Promise<number> {
   if (updates.length === 0) return 0;
   try {
-    const chunkSize = 350;
-    let total = 0;
-    for (let i = 0; i < updates.length; i += chunkSize) {
+    for (let i = 0; i < updates.length; i += BATCH_CHUNK) {
+      const slice = updates.slice(i, i + BATCH_CHUNK);
       const batch = writeBatch(db);
-      const chunk = updates.slice(i, i + chunkSize);
-      for (const { id, patch } of chunk) {
-        batch.update(doc(db, COL_INVOICES, id), {
-          seqNo: Math.max(0, Math.round(Number(patch.seqNo) || 0)),
-          invoiceDate: clipStr(patch.invoiceDate, FIELD_LIMITS.invoiceDate),
-          weekNo: clampWeek(patch.weekNo),
-          invoiceNo: clipStr(patch.invoiceNo || 'NO-REF', FIELD_LIMITS.invoiceNo),
-          vendorName: clipStr(patch.vendorName || 'ไม่ระบุชื่อผู้ขาย', FIELD_LIMITS.vendorName),
-          vendorTaxId: cleanTaxId(patch.vendorTaxId),
-          branch: clipStr(patch.branch || 'สำนักงานใหญ่', FIELD_LIMITS.branch),
-          baseAmount: roundMoney(patch.baseAmount),
-          vatAmount: roundMoney(patch.vatAmount),
-          totalAmount: roundMoney(patch.totalAmount),
-          poGrnRef: clipStr(patch.poGrnRef, FIELD_LIMITS.poGrnRef),
-          hasPhysicalDoc: Boolean(patch.hasPhysicalDoc),
-          hasGrnDoc: Boolean(patch.hasGrnDoc),
-          verifyStatus: patch.verifyStatus,
-          auditFlags: (patch.auditFlags || [])
-            .slice(0, FIELD_LIMITS.auditFlagsMax)
-            .map((f) => clipStr(f, FIELD_LIMITS.auditFlagLen)),
-          billingNoteDate: clipStr(patch.billingNoteDate, FIELD_LIMITS.invoiceDate),
-          remarks: clipStr(patch.remarks, FIELD_LIMITS.remarks),
+      for (const u of slice) {
+        // Note: Omit companyId so firestore.rules affectedKeys().hasOnly(...) passes.
+        batch.update(doc(db, 'taxInvoices', u.id), {
+          seqNo: Math.max(0, Math.round(Number(u.patch.seqNo) || 0)),
+          invoiceDate: clipStr(u.patch.invoiceDate, FIELD_LIMITS.invoiceDate),
+          weekNo: clampWeek(u.patch.weekNo),
+          invoiceNo: clipStr(u.patch.invoiceNo || 'NO-REF', FIELD_LIMITS.invoiceNo),
+          vendorName: clipStr(u.patch.vendorName || 'ไม่ระบุชื่อผู้ขาย', FIELD_LIMITS.vendorName),
+          vendorTaxId: cleanTaxId(u.patch.vendorTaxId),
+          branch: clipStr(u.patch.branch || 'สำนักงานใหญ่', FIELD_LIMITS.branch),
+          baseAmount: roundMoney(u.patch.baseAmount),
+          vatAmount: roundMoney(u.patch.vatAmount),
+          totalAmount: roundMoney(u.patch.totalAmount),
+          poGrnRef: clipStr(u.patch.poGrnRef, FIELD_LIMITS.poGrnRef),
+          hasPhysicalDoc: Boolean(u.patch.hasPhysicalDoc),
+          hasGrnDoc: Boolean(u.patch.hasGrnDoc),
+          verifyStatus: u.patch.verifyStatus,
+          auditFlags: sanitizeAuditFlags(u.patch.auditFlags),
+          billingNoteDate: clipStr(u.patch.billingNoteDate, FIELD_LIMITS.invoiceDate),
+          remarks: clipStr(u.patch.remarks, FIELD_LIMITS.remarks),
           updatedAt: serverTimestamp(),
         });
       }
       await batch.commit();
-      total += chunk.length;
     }
-    return total;
+    return updates.length;
   } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, COL_INVOICES);
+    handleFirestoreError(error, OperationType.UPDATE, 'taxInvoices');
   }
 }
 
@@ -346,14 +425,13 @@ export async function updateInvoiceVerification(
     | 'remarks'
   >
 ): Promise<void> {
+  const path = `taxInvoices/${id}`;
   try {
-    await updateDoc(doc(db, COL_INVOICES, id), {
+    await updateDoc(doc(db, 'taxInvoices', id), {
       hasPhysicalDoc: Boolean(patch.hasPhysicalDoc),
       hasGrnDoc: Boolean(patch.hasGrnDoc),
       verifyStatus: patch.verifyStatus,
-      auditFlags: (patch.auditFlags || [])
-        .slice(0, FIELD_LIMITS.auditFlagsMax)
-        .map((f) => clipStr(f, FIELD_LIMITS.auditFlagLen)),
+      auditFlags: sanitizeAuditFlags(patch.auditFlags),
       weekNo: clampWeek(patch.weekNo),
       poGrnRef: clipStr(patch.poGrnRef, FIELD_LIMITS.poGrnRef),
       billingNoteDate: clipStr(patch.billingNoteDate, FIELD_LIMITS.invoiceDate),
@@ -361,68 +439,78 @@ export async function updateInvoiceVerification(
       updatedAt: serverTimestamp(),
     });
   } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, `${COL_INVOICES}/${id}`);
+    handleFirestoreError(error, OperationType.UPDATE, path);
   }
 }
 
 export async function updateInvoiceFull(
   id: string,
-  patch: Omit<TaxInvoice, 'id' | 'ownerId' | 'period' | 'handoverBatchId' | 'createdAt' | 'updatedAt'>
+  patch: Omit<
+    TaxInvoice,
+    'id' | 'ownerId' | 'period' | 'handoverBatchId' | 'createdAt' | 'updatedAt'
+  >
 ): Promise<void> {
-  try {
-    await updateDoc(doc(db, COL_INVOICES, id), {
-      seqNo: Math.max(0, Math.round(Number(patch.seqNo) || 0)),
-      invoiceDate: clipStr(patch.invoiceDate, FIELD_LIMITS.invoiceDate),
-      weekNo: clampWeek(patch.weekNo),
-      invoiceNo: clipStr(patch.invoiceNo || 'NO-REF', FIELD_LIMITS.invoiceNo),
-      vendorName: clipStr(patch.vendorName || 'ไม่ระบุชื่อผู้ขาย', FIELD_LIMITS.vendorName),
-      vendorTaxId: cleanTaxId(patch.vendorTaxId),
-      branch: clipStr(patch.branch || 'สำนักงานใหญ่', FIELD_LIMITS.branch),
-      baseAmount: roundMoney(patch.baseAmount),
-      vatAmount: roundMoney(patch.vatAmount),
-      totalAmount: roundMoney(patch.totalAmount),
-      poGrnRef: clipStr(patch.poGrnRef, FIELD_LIMITS.poGrnRef),
-      hasPhysicalDoc: Boolean(patch.hasPhysicalDoc),
-      hasGrnDoc: Boolean(patch.hasGrnDoc),
-      verifyStatus: patch.verifyStatus,
-      auditFlags: (patch.auditFlags || [])
-        .slice(0, FIELD_LIMITS.auditFlagsMax)
-        .map((f) => clipStr(f, FIELD_LIMITS.auditFlagLen)),
-      billingNoteDate: clipStr(patch.billingNoteDate, FIELD_LIMITS.invoiceDate),
-      remarks: clipStr(patch.remarks, FIELD_LIMITS.remarks),
-      updatedAt: serverTimestamp(),
-    });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, `${COL_INVOICES}/${id}`);
-  }
+  await bulkUpdateInvoices([{ id, patch }]);
 }
 
 export async function deleteInvoice(id: string): Promise<void> {
+  const path = `taxInvoices/${id}`;
   try {
-    await deleteDoc(doc(db, COL_INVOICES, id));
+    await deleteDoc(doc(db, 'taxInvoices', id));
   } catch (error) {
-    handleFirestoreError(error, OperationType.DELETE, `${COL_INVOICES}/${id}`);
+    handleFirestoreError(error, OperationType.DELETE, path);
   }
 }
 
+// ------------------------------------------------------------------
+// Handover Batches
+// ------------------------------------------------------------------
 export async function fetchHandoverBatches(
   uid: string,
   period: string
 ): Promise<HandoverBatch[]> {
+  const path = 'handoverBatches';
   try {
     const q = query(
-      collection(db, COL_BATCHES),
+      collection(db, path),
       where('ownerId', '==', uid),
       where('period', '==', period),
-      limit(100)
+      limit(200)
     );
     const snap = await getDocs(q);
-    return snap.docs
-      .map((d) => ({ id: d.id, ...(d.data() as Omit<HandoverBatch, 'id'>) }) as HandoverBatch)
-      .sort((a, b) => b.batchNo.localeCompare(a.batchNo));
+    return sortBatches(
+      snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<HandoverBatch, 'id'>) }))
+    );
   } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, COL_BATCHES);
+    handleFirestoreError(error, OperationType.LIST, path);
   }
+}
+
+export function subscribeHandoverBatches(
+  uid: string,
+  period: string,
+  onData: (rows: HandoverBatch[]) => void
+): () => void {
+  const path = 'handoverBatches';
+  const q = query(
+    collection(db, path),
+    where('ownerId', '==', uid),
+    where('period', '==', period),
+    limit(200)
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      onData(
+        sortBatches(
+          snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<HandoverBatch, 'id'>) }))
+        )
+      );
+    },
+    (error) => {
+      handleFirestoreError(error, OperationType.LIST, path);
+    }
+  );
 }
 
 export async function createHandoverBatchWithInvoices(
@@ -430,13 +518,14 @@ export async function createHandoverBatchWithInvoices(
   invoiceIds: string[]
 ): Promise<string> {
   const batchId = makeSafeId('ho');
+  const path = `handoverBatches/${batchId}`;
   try {
     const wb = writeBatch(db);
-    wb.set(doc(db, COL_BATCHES, batchId), {
+    wb.set(doc(db, 'handoverBatches', batchId), {
       ownerId: batchData.ownerId,
       companyId: safeCompanyId(batchData.companyId),
       batchNo: clipStr(batchData.batchNo, FIELD_LIMITS.batchNo),
-      period: /^\d{4}-\d{2}$/.test(batchData.period) ? batchData.period : '2569-12',
+      period: cleanPeriod(batchData.period),
       weekNo: clampWeek(batchData.weekNo),
       handoverDate: clipStr(batchData.handoverDate, FIELD_LIMITS.invoiceDate),
       senderName: clipStr(batchData.senderName, FIELD_LIMITS.leadName),
@@ -454,19 +543,18 @@ export async function createHandoverBatchWithInvoices(
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
-
+    const nextStatus = batchData.status === 'submitted' ? 'handed_over' : 'verified';
     for (const invId of invoiceIds) {
-      wb.update(doc(db, COL_INVOICES, invId), {
+      wb.update(doc(db, 'taxInvoices', invId), {
         handoverBatchId: batchId,
-        verifyStatus: batchData.status === 'submitted' ? 'handed_over' : 'verified',
+        verifyStatus: nextStatus,
         updatedAt: serverTimestamp(),
       });
     }
-
     await wb.commit();
     return batchId;
   } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, `${COL_BATCHES}/${batchId}`);
+    handleFirestoreError(error, OperationType.WRITE, path);
   }
 }
 
@@ -476,33 +564,30 @@ export async function updateHandoverStatus(
   notes: string,
   linkedInvoiceIds: string[] = []
 ): Promise<void> {
+  const path = `handoverBatches/${batchId}`;
   try {
     const wb = writeBatch(db);
-    wb.update(doc(db, COL_BATCHES, batchId), {
+    wb.update(doc(db, 'handoverBatches', batchId), {
       status,
       notes: clipStr(notes, FIELD_LIMITS.notes),
       updatedAt: serverTimestamp(),
     });
-    if (status === 'submitted' || status === 'acknowledged') {
+    if (
+      linkedInvoiceIds.length > 0 &&
+      (status === 'submitted' || status === 'acknowledged' || status === 'returned')
+    ) {
+      const nextStatus = status === 'returned' ? 'issue' : 'handed_over';
       for (const invId of linkedInvoiceIds) {
-        wb.update(doc(db, COL_INVOICES, invId), {
+        wb.update(doc(db, 'taxInvoices', invId), {
           handoverBatchId: batchId,
-          verifyStatus: 'handed_over',
-          updatedAt: serverTimestamp(),
-        });
-      }
-    } else if (status === 'returned') {
-      for (const invId of linkedInvoiceIds) {
-        wb.update(doc(db, COL_INVOICES, invId), {
-          handoverBatchId: batchId,
-          verifyStatus: 'issue',
+          verifyStatus: nextStatus,
           updatedAt: serverTimestamp(),
         });
       }
     }
     await wb.commit();
   } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, `${COL_BATCHES}/${batchId}`);
+    handleFirestoreError(error, OperationType.UPDATE, path);
   }
 }
 
@@ -510,11 +595,12 @@ export async function deleteHandoverBatch(
   batchId: string,
   linkedInvoiceIds: string[]
 ): Promise<void> {
+  const path = `handoverBatches/${batchId}`;
   try {
     const wb = writeBatch(db);
-    wb.delete(doc(db, COL_BATCHES, batchId));
+    wb.delete(doc(db, 'handoverBatches', batchId));
     for (const invId of linkedInvoiceIds) {
-      wb.update(doc(db, COL_INVOICES, invId), {
+      wb.update(doc(db, 'taxInvoices', invId), {
         handoverBatchId: '',
         verifyStatus: 'verified',
         updatedAt: serverTimestamp(),
@@ -522,39 +608,20 @@ export async function deleteHandoverBatch(
     }
     await wb.commit();
   } catch (error) {
-    handleFirestoreError(error, OperationType.DELETE, `${COL_BATCHES}/${batchId}`);
+    handleFirestoreError(error, OperationType.DELETE, path);
   }
 }
 
-export async function fetchBillingTrackers(
-  uid: string,
-  period: string
-): Promise<BillingTracker[]> {
-  try {
-    const q = query(
-      collection(db, COL_BILLING),
-      where('ownerId', '==', uid),
-      where('period', '==', period),
-      limit(200)
-    );
-    const snap = await getDocs(q);
-    return snap.docs
-      .map(
-        (d) => ({ id: d.id, ...(d.data() as Omit<BillingTracker, 'id'>) }) as BillingTracker
-      )
-      .sort((a, b) => b.forecastAmount - a.forecastAmount);
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, COL_BILLING);
-  }
-}
-
+// ------------------------------------------------------------------
+// Billing Trackers
+// ------------------------------------------------------------------
 function sanitizeBillingCore(
   data: Omit<BillingTracker, 'id' | 'createdAt' | 'updatedAt'>
 ) {
   return {
     ownerId: data.ownerId,
     companyId: safeCompanyId(data.companyId),
-    period: /^\d{4}-\d{2}$/.test(data.period) ? data.period : '2569-12',
+    period: cleanPeriod(data.period),
     vendorName: clipStr(data.vendorName || 'ไม่ระบุผู้ขาย', FIELD_LIMITS.vendorName),
     vendorTaxId: cleanTaxId(data.vendorTaxId),
     creditTermDays: Math.min(365, Math.max(0, Number(data.creditTermDays) || 30)),
@@ -569,19 +636,68 @@ function sanitizeBillingCore(
   };
 }
 
+export async function fetchBillingTrackers(
+  uid: string,
+  period: string
+): Promise<BillingTracker[]> {
+  const path = 'billingTrackers';
+  try {
+    const q = query(
+      collection(db, path),
+      where('ownerId', '==', uid),
+      where('period', '==', period),
+      limit(LIST_LIMIT)
+    );
+    const snap = await getDocs(q);
+    return sortBillings(
+      snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<BillingTracker, 'id'>) }))
+    );
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export function subscribeBillingTrackers(
+  uid: string,
+  period: string,
+  onData: (rows: BillingTracker[]) => void
+): () => void {
+  const path = 'billingTrackers';
+  const q = query(
+    collection(db, path),
+    where('ownerId', '==', uid),
+    where('period', '==', period),
+    limit(LIST_LIMIT)
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      onData(
+        sortBillings(
+          snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<BillingTracker, 'id'>) }))
+        )
+      );
+    },
+    (error) => {
+      handleFirestoreError(error, OperationType.LIST, path);
+    }
+  );
+}
+
 export async function createBillingTracker(
   data: Omit<BillingTracker, 'id' | 'createdAt' | 'updatedAt'>
 ): Promise<string> {
   const id = makeSafeId('bill');
+  const path = `billingTrackers/${id}`;
   try {
-    await setDoc(doc(db, COL_BILLING, id), {
+    await setDoc(doc(db, 'billingTrackers', id), {
       ...sanitizeBillingCore(data),
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
     return id;
   } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, `${COL_BILLING}/${id}`);
+    handleFirestoreError(error, OperationType.CREATE, path);
   }
 }
 
@@ -590,19 +706,22 @@ export async function bulkCreateBillingTrackers(
 ): Promise<number> {
   if (items.length === 0) return 0;
   try {
-    const wb = writeBatch(db);
-    for (const item of items.slice(0, 300)) {
-      const id = makeSafeId('bill');
-      wb.set(doc(db, COL_BILLING, id), {
-        ...sanitizeBillingCore(item),
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
+    for (let i = 0; i < items.length; i += BATCH_CHUNK) {
+      const slice = items.slice(i, i + BATCH_CHUNK);
+      const batch = writeBatch(db);
+      for (const item of slice) {
+        const id = makeSafeId('bill');
+        batch.set(doc(db, 'billingTrackers', id), {
+          ...sanitizeBillingCore(item),
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+      await batch.commit();
     }
-    await wb.commit();
-    return Math.min(items.length, 300);
+    return items.length;
   } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, COL_BILLING);
+    handleFirestoreError(error, OperationType.WRITE, 'billingTrackers');
   }
 }
 
@@ -613,8 +732,9 @@ export async function updateBillingActual(
     'actualBillingDate' | 'billingSlipNo' | 'actualAmount' | 'status' | 'remarks'
   >
 ): Promise<void> {
+  const path = `billingTrackers/${id}`;
   try {
-    await updateDoc(doc(db, COL_BILLING, id), {
+    await updateDoc(doc(db, 'billingTrackers', id), {
       actualBillingDate: clipStr(patch.actualBillingDate, FIELD_LIMITS.invoiceDate),
       billingSlipNo: clipStr(patch.billingSlipNo, FIELD_LIMITS.billingSlipNo),
       actualAmount: roundMoney(patch.actualAmount),
@@ -623,7 +743,7 @@ export async function updateBillingActual(
       updatedAt: serverTimestamp(),
     });
   } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, `${COL_BILLING}/${id}`);
+    handleFirestoreError(error, OperationType.UPDATE, path);
   }
 }
 
@@ -631,8 +751,9 @@ export async function updateBillingFull(
   id: string,
   patch: Omit<BillingTracker, 'id' | 'ownerId' | 'period' | 'createdAt' | 'updatedAt'>
 ): Promise<void> {
+  const path = `billingTrackers/${id}`;
   try {
-    await updateDoc(doc(db, COL_BILLING, id), {
+    await updateDoc(doc(db, 'billingTrackers', id), {
       vendorName: clipStr(patch.vendorName || 'ไม่ระบุผู้ขาย', FIELD_LIMITS.vendorName),
       vendorTaxId: cleanTaxId(patch.vendorTaxId),
       creditTermDays: Math.min(365, Math.max(0, Number(patch.creditTermDays) || 30)),
@@ -647,52 +768,29 @@ export async function updateBillingFull(
       updatedAt: serverTimestamp(),
     });
   } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, `${COL_BILLING}/${id}`);
+    handleFirestoreError(error, OperationType.UPDATE, path);
   }
 }
 
 export async function deleteBillingTracker(id: string): Promise<void> {
+  const path = `billingTrackers/${id}`;
   try {
-    await deleteDoc(doc(db, COL_BILLING, id));
+    await deleteDoc(doc(db, 'billingTrackers', id));
   } catch (error) {
-    handleFirestoreError(error, OperationType.DELETE, `${COL_BILLING}/${id}`);
+    handleFirestoreError(error, OperationType.DELETE, path);
   }
 }
 
-export async function fetchSupplierPayments(
-  uid: string,
-  period: string
-): Promise<SupplierPayment[]> {
-  try {
-    const q = query(
-      collection(db, COL_PAYMENTS),
-      where('ownerId', '==', uid),
-      where('period', '==', period),
-      limit(300)
-    );
-    const snap = await getDocs(q);
-    return snap.docs
-      .map(
-        (d) =>
-          ({ id: d.id, ...(d.data() as Omit<SupplierPayment, 'id'>) }) as SupplierPayment
-      )
-      .sort((a, b) => {
-        if (a.status === 'paid' && b.status !== 'paid') return -1;
-        if (a.status !== 'paid' && b.status === 'paid') return 1;
-        return (b.paymentDate || b.dueDate).localeCompare(a.paymentDate || a.dueDate);
-      });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, COL_PAYMENTS);
-  }
-}
-
+// ------------------------------------------------------------------
+// Supplier Payments
+// ------------------------------------------------------------------
 function sanitizePaymentCore(
   data: Omit<SupplierPayment, 'id' | 'createdAt' | 'updatedAt'>
 ) {
   return {
     ownerId: data.ownerId,
     companyId: safeCompanyId(data.companyId),
-    period: /^\d{4}-\d{2}$/.test(data.period) ? data.period : '2569-12',
+    period: cleanPeriod(data.period),
     vendorName: clipStr(data.vendorName || 'ไม่ระบุซัพพลายเออร์', FIELD_LIMITS.vendorName),
     vendorTaxId: cleanTaxId(data.vendorTaxId),
     invoiceRef: clipStr(data.invoiceRef, FIELD_LIMITS.invoiceRefNote),
@@ -708,19 +806,68 @@ function sanitizePaymentCore(
   };
 }
 
+export async function fetchSupplierPayments(
+  uid: string,
+  period: string
+): Promise<SupplierPayment[]> {
+  const path = 'supplierPayments';
+  try {
+    const q = query(
+      collection(db, path),
+      where('ownerId', '==', uid),
+      where('period', '==', period),
+      limit(LIST_LIMIT)
+    );
+    const snap = await getDocs(q);
+    return sortPayments(
+      snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<SupplierPayment, 'id'>) }))
+    );
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export function subscribeSupplierPayments(
+  uid: string,
+  period: string,
+  onData: (rows: SupplierPayment[]) => void
+): () => void {
+  const path = 'supplierPayments';
+  const q = query(
+    collection(db, path),
+    where('ownerId', '==', uid),
+    where('period', '==', period),
+    limit(LIST_LIMIT)
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      onData(
+        sortPayments(
+          snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<SupplierPayment, 'id'>) }))
+        )
+      );
+    },
+    (error) => {
+      handleFirestoreError(error, OperationType.LIST, path);
+    }
+  );
+}
+
 export async function createSupplierPayment(
   data: Omit<SupplierPayment, 'id' | 'createdAt' | 'updatedAt'>
 ): Promise<string> {
   const id = makeSafeId('pay');
+  const path = `supplierPayments/${id}`;
   try {
-    await setDoc(doc(db, COL_PAYMENTS, id), {
+    await setDoc(doc(db, 'supplierPayments', id), {
       ...sanitizePaymentCore(data),
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
     return id;
   } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, `${COL_PAYMENTS}/${id}`);
+    handleFirestoreError(error, OperationType.CREATE, path);
   }
 }
 
@@ -729,67 +876,62 @@ export async function bulkCreateSupplierPayments(
 ): Promise<number> {
   if (items.length === 0) return 0;
   try {
-    const chunkSize = 350;
-    let total = 0;
-    for (let i = 0; i < items.length; i += chunkSize) {
-      const wb = writeBatch(db);
-      const chunk = items.slice(i, i + chunkSize);
-      for (const item of chunk) {
+    for (let i = 0; i < items.length; i += BATCH_CHUNK) {
+      const slice = items.slice(i, i + BATCH_CHUNK);
+      const batch = writeBatch(db);
+      for (const item of slice) {
         const id = makeSafeId('pay');
-        wb.set(doc(db, COL_PAYMENTS, id), {
+        batch.set(doc(db, 'supplierPayments', id), {
           ...sanitizePaymentCore(item),
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
       }
-      await wb.commit();
-      total += chunk.length;
+      await batch.commit();
     }
-    return total;
+    return items.length;
   } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, COL_PAYMENTS);
+    handleFirestoreError(error, OperationType.WRITE, 'supplierPayments');
   }
 }
 
 export async function bulkUpdateSupplierPayments(
   updates: {
     id: string;
-    patch: Omit<
-      SupplierPayment,
-      'id' | 'ownerId' | 'period' | 'createdAt' | 'updatedAt'
-    >;
+    patch: Omit<SupplierPayment, 'id' | 'ownerId' | 'period' | 'createdAt' | 'updatedAt'>;
   }[]
 ): Promise<number> {
   if (updates.length === 0) return 0;
   try {
-    const chunkSize = 350;
-    let total = 0;
-    for (let i = 0; i < updates.length; i += chunkSize) {
-      const wb = writeBatch(db);
-      const chunk = updates.slice(i, i + chunkSize);
-      for (const { id, patch } of chunk) {
-        wb.update(doc(db, COL_PAYMENTS, id), {
-          vendorName: clipStr(patch.vendorName || 'ไม่ระบุซัพพลายเออร์', FIELD_LIMITS.vendorName),
-          vendorTaxId: cleanTaxId(patch.vendorTaxId),
-          invoiceRef: clipStr(patch.invoiceRef, FIELD_LIMITS.invoiceRefNote),
-          dueDate: clipStr(patch.dueDate, FIELD_LIMITS.invoiceDate),
-          paymentDate: clipStr(patch.paymentDate, FIELD_LIMITS.invoiceDate),
-          grossAmount: roundMoney(patch.grossAmount),
-          whtAmount: roundMoney(patch.whtAmount),
-          netAmount: roundMoney(patch.netAmount),
-          paymentMethod: patch.paymentMethod,
-          paymentRef: clipStr(patch.paymentRef, FIELD_LIMITS.paymentRef),
-          status: patch.status,
-          remarks: clipStr(patch.remarks, FIELD_LIMITS.remarks),
+    for (let i = 0; i < updates.length; i += BATCH_CHUNK) {
+      const slice = updates.slice(i, i + BATCH_CHUNK);
+      const batch = writeBatch(db);
+      for (const u of slice) {
+        // Note: Omit companyId so firestore.rules affectedKeys().hasOnly(...) passes.
+        batch.update(doc(db, 'supplierPayments', u.id), {
+          vendorName: clipStr(
+            u.patch.vendorName || 'ไม่ระบุซัพพลายเออร์',
+            FIELD_LIMITS.vendorName
+          ),
+          vendorTaxId: cleanTaxId(u.patch.vendorTaxId),
+          invoiceRef: clipStr(u.patch.invoiceRef, FIELD_LIMITS.invoiceRefNote),
+          dueDate: clipStr(u.patch.dueDate, FIELD_LIMITS.invoiceDate),
+          paymentDate: clipStr(u.patch.paymentDate, FIELD_LIMITS.invoiceDate),
+          grossAmount: roundMoney(u.patch.grossAmount),
+          whtAmount: roundMoney(u.patch.whtAmount),
+          netAmount: roundMoney(u.patch.netAmount),
+          paymentMethod: u.patch.paymentMethod,
+          paymentRef: clipStr(u.patch.paymentRef, FIELD_LIMITS.paymentRef),
+          status: u.patch.status,
+          remarks: clipStr(u.patch.remarks, FIELD_LIMITS.remarks),
           updatedAt: serverTimestamp(),
         });
       }
-      await wb.commit();
-      total += chunk.length;
+      await batch.commit();
     }
-    return total;
+    return updates.length;
   } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, COL_PAYMENTS);
+    handleFirestoreError(error, OperationType.UPDATE, 'supplierPayments');
   }
 }
 
@@ -806,8 +948,9 @@ export async function recordSupplierPaymentPaid(
     | 'remarks'
   >
 ): Promise<void> {
+  const path = `supplierPayments/${id}`;
   try {
-    await updateDoc(doc(db, COL_PAYMENTS, id), {
+    await updateDoc(doc(db, 'supplierPayments', id), {
       paymentDate: clipStr(patch.paymentDate, FIELD_LIMITS.invoiceDate),
       whtAmount: roundMoney(patch.whtAmount),
       netAmount: roundMoney(patch.netAmount),
@@ -818,7 +961,7 @@ export async function recordSupplierPaymentPaid(
       updatedAt: serverTimestamp(),
     });
   } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, `${COL_PAYMENTS}/${id}`);
+    handleFirestoreError(error, OperationType.UPDATE, path);
   }
 }
 
@@ -826,32 +969,187 @@ export async function updateSupplierPaymentFull(
   id: string,
   patch: Omit<SupplierPayment, 'id' | 'ownerId' | 'period' | 'createdAt' | 'updatedAt'>
 ): Promise<void> {
-  try {
-    await updateDoc(doc(db, COL_PAYMENTS, id), {
-      vendorName: clipStr(patch.vendorName || 'ไม่ระบุซัพพลายเออร์', FIELD_LIMITS.vendorName),
-      vendorTaxId: cleanTaxId(patch.vendorTaxId),
-      invoiceRef: clipStr(patch.invoiceRef, FIELD_LIMITS.invoiceRefNote),
-      dueDate: clipStr(patch.dueDate, FIELD_LIMITS.invoiceDate),
-      paymentDate: clipStr(patch.paymentDate, FIELD_LIMITS.invoiceDate),
-      grossAmount: roundMoney(patch.grossAmount),
-      whtAmount: roundMoney(patch.whtAmount),
-      netAmount: roundMoney(patch.netAmount),
-      paymentMethod: patch.paymentMethod,
-      paymentRef: clipStr(patch.paymentRef, FIELD_LIMITS.paymentRef),
-      status: patch.status,
-      remarks: clipStr(patch.remarks, FIELD_LIMITS.remarks),
-      updatedAt: serverTimestamp(),
-    });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, `${COL_PAYMENTS}/${id}`);
-  }
+  await bulkUpdateSupplierPayments([{ id, patch }]);
 }
 
 export async function deleteSupplierPayment(id: string): Promise<void> {
+  const path = `supplierPayments/${id}`;
   try {
-    await deleteDoc(doc(db, COL_PAYMENTS, id));
+    await deleteDoc(doc(db, 'supplierPayments', id));
   } catch (error) {
-    handleFirestoreError(error, OperationType.DELETE, `${COL_PAYMENTS}/${id}`);
+    handleFirestoreError(error, OperationType.DELETE, path);
   }
 }
 
+// ------------------------------------------------------------------
+// One-time Local -> Cloud Migration Helper
+// ------------------------------------------------------------------
+function readLocalList<T>(key: string): T[] {
+  try {
+    const raw = window.localStorage.getItem(key);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as T[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+export interface LocalMigrationSummary {
+  companies: number;
+  invoices: number;
+  batches: number;
+  billings: number;
+  payments: number;
+  total: number;
+}
+
+export function getLocalMigrationSummary(): LocalMigrationSummary {
+  const companies = readLocalList<Company>(KEY_COMPANIES).length;
+  const invoices = readLocalList<TaxInvoice>(KEY_INVOICES).length;
+  const batches = readLocalList<HandoverBatch>(KEY_BATCHES).length;
+  const billings = readLocalList<BillingTracker>(KEY_BILLING).length;
+  const payments = readLocalList<SupplierPayment>(KEY_PAYMENTS).length;
+  return {
+    companies,
+    invoices,
+    batches,
+    billings,
+    payments,
+    total: companies + invoices + batches + billings + payments,
+  };
+}
+
+export function clearLocalMigrationData(): void {
+  try {
+    [KEY_COMPANIES, KEY_SETTINGS, KEY_INVOICES, KEY_BATCHES, KEY_BILLING, KEY_PAYMENTS].forEach(
+      (k) => window.localStorage.removeItem(k)
+    );
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export async function migrateLocalDataToCloud(uid: string): Promise<number> {
+  const companies = readLocalList<Company>(KEY_COMPANIES);
+  const invoices = readLocalList<TaxInvoice>(KEY_INVOICES);
+  const batches = readLocalList<HandoverBatch>(KEY_BATCHES);
+  const billings = readLocalList<BillingTracker>(KEY_BILLING);
+  const payments = readLocalList<SupplierPayment>(KEY_PAYMENTS);
+
+  const ops: { col: string; id: string; data: Record<string, unknown> }[] = [];
+
+  for (const c of companies) {
+    ops.push({
+      col: 'companies',
+      id: cleanDocId(c.id, 'comp'),
+      data: {
+        ownerId: uid,
+        name: clipStr(c.name || 'บริษัท', FIELD_LIMITS.companyName),
+        taxId: cleanCompanyTaxId(c.taxId),
+        branchCode: clipStr(c.branchCode || '00000 (สำนักงานใหญ่)', 40),
+        vatRate: Math.min(20, Math.max(0, Number(c.vatRate) || 7)),
+        purchasingLead: clipStr(c.purchasingLead || 'ฝ่ายจัดซื้อ', FIELD_LIMITS.leadName),
+        accountingLead: clipStr(c.accountingLead || 'ฝ่ายบัญชี', FIELD_LIMITS.leadName),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      },
+    });
+  }
+
+  for (const inv of invoices) {
+    ops.push({
+      col: 'taxInvoices',
+      id: cleanDocId(inv.id, 'inv'),
+      data: {
+        ...sanitizeInvoiceCore({ ...inv, ownerId: uid }),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      },
+    });
+  }
+
+  for (const b of batches) {
+    ops.push({
+      col: 'handoverBatches',
+      id: cleanDocId(b.id, 'ho'),
+      data: {
+        ownerId: uid,
+        companyId: safeCompanyId(b.companyId),
+        batchNo: clipStr(b.batchNo || 'HO', FIELD_LIMITS.batchNo),
+        period: cleanPeriod(b.period),
+        weekNo: clampWeek(b.weekNo),
+        handoverDate: clipStr(b.handoverDate, FIELD_LIMITS.invoiceDate),
+        senderName: clipStr(b.senderName, FIELD_LIMITS.leadName),
+        receiverName: clipStr(b.receiverName, FIELD_LIMITS.leadName),
+        invoiceCount: Math.max(0, Math.round(Number(b.invoiceCount) || 0)),
+        totalBaseAmount: roundMoney(b.totalBaseAmount),
+        totalVatAmount: roundMoney(b.totalVatAmount),
+        totalAmount: roundMoney(b.totalAmount),
+        status: b.status === 'submitted' ? 'submitted' : 'draft',
+        hasTaxInvoice: Boolean(b.hasTaxInvoice),
+        hasGrn: Boolean(b.hasGrn),
+        hasPo: Boolean(b.hasPo),
+        hasBillingSlip: Boolean(b.hasBillingSlip),
+        notes: clipStr(b.notes, FIELD_LIMITS.notes),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      },
+    });
+  }
+
+  for (const bill of billings) {
+    ops.push({
+      col: 'billingTrackers',
+      id: cleanDocId(bill.id, 'bill'),
+      data: {
+        ...sanitizeBillingCore({ ...bill, ownerId: uid }),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      },
+    });
+  }
+
+  for (const pay of payments) {
+    ops.push({
+      col: 'supplierPayments',
+      id: cleanDocId(pay.id, 'pay'),
+      data: {
+        ...sanitizePaymentCore({ ...pay, ownerId: uid }),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      },
+    });
+  }
+
+  try {
+    // Also migrate primary company settings if saved locally.
+    const rawSettings = window.localStorage.getItem(KEY_SETTINGS);
+    if (rawSettings) {
+      const parsed = JSON.parse(rawSettings) as Partial<CompanySettings>;
+      await saveCompanySettings(uid, {
+        companyName: parsed.companyName || defaultCompanySettings(uid).companyName,
+        taxId: parsed.taxId || '',
+        branchCode: parsed.branchCode || '00000 (สำนักงานใหญ่)',
+        activePeriod: cleanPeriod(parsed.activePeriod),
+        vatRate: Number(parsed.vatRate) || 7,
+        purchasingLead: parsed.purchasingLead || 'ฝ่ายจัดซื้อ',
+        accountingLead: parsed.accountingLead || 'ฝ่ายบัญชี',
+      });
+    }
+
+    for (let i = 0; i < ops.length; i += BATCH_CHUNK) {
+      const slice = ops.slice(i, i + BATCH_CHUNK);
+      const wb = writeBatch(db);
+      for (const op of slice) {
+        wb.set(doc(db, op.col, op.id), op.data);
+      }
+      await wb.commit();
+    }
+
+    clearLocalMigrationData();
+    return ops.length;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, 'migration');
+  }
+}

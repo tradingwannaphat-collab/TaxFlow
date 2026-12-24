@@ -1,14 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  onAuthStateChanged,
-  signInWithPopup,
-  signOut,
-  type User,
-} from 'firebase/auth';
-import {
   Building2,
   CalendarClock,
   ClipboardCheck,
+  CloudUpload,
   FileSpreadsheet,
   LayoutDashboard,
   LogOut,
@@ -18,6 +13,12 @@ import {
   Wallet,
   X,
 } from 'lucide-react';
+import {
+  onAuthStateChanged,
+  signInWithPopup,
+  signOut,
+  type User,
+} from 'firebase/auth';
 import { auth, googleProvider, testConnection } from './lib/firebase';
 import type {
   BillingTracker,
@@ -46,14 +47,16 @@ import {
   deleteHandoverBatch,
   deleteInvoice,
   deleteSupplierPayment,
-  fetchBillingTrackers,
-  fetchCompanies,
   fetchCompanySettings,
-  fetchHandoverBatches,
-  fetchInvoices,
-  fetchSupplierPayments,
+  getLocalMigrationSummary,
+  migrateLocalDataToCloud,
   recordSupplierPaymentPaid,
   saveCompanySettings,
+  subscribeBillingTrackers,
+  subscribeCompanies,
+  subscribeHandoverBatches,
+  subscribeInvoices,
+  subscribeSupplierPayments,
   updateBillingActual,
   updateBillingFull,
   updateCompanyProfile,
@@ -61,6 +64,7 @@ import {
   updateInvoiceFull,
   updateInvoiceVerification,
   updateSupplierPaymentFull,
+  type LocalMigrationSummary,
 } from './lib/firestoreService';
 import {
   buildSampleBillingTrackers,
@@ -98,17 +102,13 @@ const NAV_ITEMS: {
   { key: 'settings', label: 'ตั้งค่าบริษัท', icon: Settings },
 ];
 
-function WorkspaceApp() {
-  const [authReady, setAuthReady] = useState(false);
-  const [user, setUser] = useState<User | null>(null);
-  const [authError, setAuthError] = useState('');
-  const [signingIn, setSigningIn] = useState(false);
-
+function WorkspaceApp({ user }: { user: User }) {
+  const uid = user.uid;
   const [activeTab, setActiveTab] = useState<TabKey>('overview');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   const [settings, setSettings] = useState<CompanySettings>(() =>
-    defaultCompanySettings('guest')
+    defaultCompanySettings(uid)
   );
   const [companies, setCompanies] = useState<Company[]>([]);
   const [activeCompanyId, setActiveCompanyId] = useState<string>(() => {
@@ -137,9 +137,14 @@ function WorkspaceApp() {
   const [batches, setBatches] = useState<HandoverBatch[]>([]);
   const [billings, setBillings] = useState<BillingTracker[]>([]);
   const [payments, setPayments] = useState<SupplierPayment[]>([]);
-  const [loadingData, setLoadingData] = useState(false);
+  const [loadingData, setLoadingData] = useState(true);
   const [seeding, setSeeding] = useState(false);
   const [toast, setToast] = useState<string>('');
+  const [migrationSummary, setMigrationSummary] = useState<LocalMigrationSummary>(() =>
+    getLocalMigrationSummary()
+  );
+  const [dismissedMigration, setDismissedMigration] = useState(false);
+  const [migrating, setMigrating] = useState(false);
 
   const [preselectedHandoverIds, setPreselectedHandoverIds] = useState<string[]>([]);
   const [handoverKey, setHandoverKey] = useState(0);
@@ -149,60 +154,97 @@ function WorkspaceApp() {
     window.setTimeout(() => setToast((t) => (t === msg ? '' : t)), 3200);
   }, []);
 
+  // Load initial settings & subscribe to companies list for live cross-device sync
   useEffect(() => {
-    testConnection();
-    const unsub = onAuthStateChanged(auth, (u) => {
-      setUser(u);
-      setAuthReady(true);
-    });
-    return unsub;
-  }, []);
-
-  const loadPeriodData = useCallback(async (uid: string, period: string) => {
-    setLoadingData(true);
-    try {
-      const [invList, batchList, billList, payList] = await Promise.all([
-        fetchInvoices(uid, period),
-        fetchHandoverBatches(uid, period),
-        fetchBillingTrackers(uid, period),
-        fetchSupplierPayments(uid, period),
-      ]);
-      setInvoices(invList);
-      setBatches(batchList);
-      setBillings(billList);
-      setPayments(payList);
-    } finally {
-      setLoadingData(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    if (!authReady || !user) return;
     let active = true;
     (async () => {
-      const [s, compList] = await Promise.all([
-        fetchCompanySettings(user.uid),
-        fetchCompanies(user.uid),
-      ]);
-      if (!active) return;
-      const effectivePeriod =
-        s.activePeriod && /^\d{4}-\d{2}$/.test(s.activePeriod)
-          ? s.activePeriod
-          : '2569-12';
-      setSettings({ ...s, activePeriod: effectivePeriod });
+      try {
+        const s = await fetchCompanySettings(uid);
+        if (!active) return;
+        const effectivePeriod =
+          s.activePeriod && /^\d{4}-\d{2}$/.test(s.activePeriod)
+            ? s.activePeriod
+            : '2569-12';
+        setSettings({ ...s, activePeriod: effectivePeriod });
+        setActivePeriod(effectivePeriod);
+      } catch (err) {
+        console.error('Failed to load settings:', err);
+      }
+    })();
+
+    const unsubCompanies = subscribeCompanies(uid, (compList) => {
       setCompanies(compList);
       setActiveCompanyId((cur) =>
         cur === DEFAULT_COMPANY_ID || compList.some((c) => c.id === cur)
           ? cur
           : DEFAULT_COMPANY_ID
       );
-      setActivePeriod(effectivePeriod);
-      await loadPeriodData(user.uid, effectivePeriod);
-    })();
+    });
+
     return () => {
       active = false;
+      unsubCompanies();
     };
-  }, [authReady, user, loadPeriodData]);
+  }, [uid]);
+
+  // Real-time cross-device sync for the active period across all 4 collections
+  useEffect(() => {
+    setLoadingData(true);
+    let pending = 4;
+    const markReady = () => {
+      pending -= 1;
+      if (pending <= 0) setLoadingData(false);
+    };
+
+    const unsubInv = subscribeInvoices(uid, activePeriod, (rows) => {
+      setInvoices(rows);
+      markReady();
+    });
+    const unsubBatch = subscribeHandoverBatches(uid, activePeriod, (rows) => {
+      setBatches(rows);
+      markReady();
+    });
+    const unsubBill = subscribeBillingTrackers(uid, activePeriod, (rows) => {
+      setBillings(rows);
+      markReady();
+    });
+    const unsubPay = subscribeSupplierPayments(uid, activePeriod, (rows) => {
+      setPayments(rows);
+      markReady();
+    });
+
+    return () => {
+      unsubInv();
+      unsubBatch();
+      unsubBill();
+      unsubPay();
+    };
+  }, [uid, activePeriod]);
+
+  const handleMigrateLocalToCloud = async () => {
+    setMigrating(true);
+    try {
+      const count = await migrateLocalDataToCloud(uid);
+      setMigrationSummary({
+        companies: 0,
+        invoices: 0,
+        batches: 0,
+        billings: 0,
+        payments: 0,
+        total: 0,
+      });
+      showToast(`อัปโหลดข้อมูลจากเครื่องขึ้นคลาวด์แล้ว ${count} รายการ`);
+    } catch (err) {
+      console.error('Migration failed:', err);
+      showToast('อัปโหลดข้อมูลไม่สำเร็จ กรุณาลองใหม่อีกครั้ง');
+    } finally {
+      setMigrating(false);
+    }
+  };
+
+  const handleSignOut = async () => {
+    await signOut(auth);
+  };
 
   const handleSelectCompany = useCallback((id: string) => {
     setActiveCompanyId(id);
@@ -260,10 +302,10 @@ function WorkspaceApp() {
 
   const handleQuickCreateCompany = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!user || !newCompanyForm.name.trim()) return;
+    if (!newCompanyForm.name.trim()) return;
     setSavingCompany(true);
     try {
-      const created = await createCompany(user.uid, {
+      const created = await createCompany(uid, {
         name: newCompanyForm.name.trim(),
         taxId: newCompanyForm.taxId.replace(/\D/g, ''),
         branchCode: newCompanyForm.branchCode.trim() || '00000 (สำนักงานใหญ่)',
@@ -271,9 +313,6 @@ function WorkspaceApp() {
         purchasingLead: settings.purchasingLead || 'ฝ่ายจัดซื้อ',
         accountingLead: settings.accountingLead || 'ฝ่ายบัญชี',
       });
-      setCompanies((prev) =>
-        [...prev, created].sort((a, b) => a.name.localeCompare(b.name, 'th'))
-      );
       handleSelectCompany(created.id);
       setShowAddCompanyModal(false);
       setNewCompanyForm({
@@ -290,9 +329,6 @@ function WorkspaceApp() {
 
   const handlePeriodChange = async (period: string) => {
     setActivePeriod(period);
-    if (user) {
-      await loadPeriodData(user.uid, period);
-    }
   };
 
   const handleAddCustomYear = async (e: React.FormEvent) => {
@@ -321,50 +357,25 @@ function WorkspaceApp() {
   const availableYears = getAvailableThaiYears(customYears);
   const { year: activeYear, month: activeMonth } = splitPeriod(activePeriod);
 
-  const handleGoogleSignIn = async () => {
-    setSigningIn(true);
-    setAuthError('');
-    try {
-      await signInWithPopup(auth, googleProvider);
-    } catch (err) {
-      setAuthError(
-        err instanceof Error ? `เข้าสู่ระบบไม่สำเร็จ: ${err.message}` : 'เข้าสู่ระบบไม่สำเร็จ'
-      );
-    } finally {
-      setSigningIn(false);
-    }
-  };
-
-  const handleSignOut = async () => {
-    await signOut(auth);
-    setCompanies([]);
-    setInvoices([]);
-    setBatches([]);
-    setBillings([]);
-    setPayments([]);
-  };
-
   const handleLoadSample = async () => {
-    if (!user) return;
     setSeeding(true);
     try {
       const cid = activeCompany.id;
-      const sampleInv = buildSampleInvoices(user.uid, activePeriod).map((r) => ({
+      const sampleInv = buildSampleInvoices(uid, activePeriod).map((r) => ({
         ...r,
         companyId: cid,
       }));
-      const sampleBill = buildSampleBillingTrackers(user.uid, activePeriod).map((r) => ({
+      const sampleBill = buildSampleBillingTrackers(uid, activePeriod).map((r) => ({
         ...r,
         companyId: cid,
       }));
-      const samplePay = buildSamplePayments(user.uid, activePeriod).map((r) => ({
+      const samplePay = buildSamplePayments(uid, activePeriod).map((r) => ({
         ...r,
         companyId: cid,
       }));
       await bulkCreateInvoices(sampleInv);
       await bulkCreateBillingTrackers(sampleBill);
       await bulkCreateSupplierPayments(samplePay);
-      await loadPeriodData(user.uid, activePeriod);
       showToast(`นำเข้าข้อมูลตัวอย่าง ${formatPeriodLabel(activePeriod, true)} เรียบร้อยแล้ว`);
     } finally {
       setSeeding(false);
@@ -372,108 +383,19 @@ function WorkspaceApp() {
   };
 
   const handleLoadSamplePaymentsOnly = async () => {
-    if (!user) return;
     setSeeding(true);
     try {
       const cid = activeCompany.id;
-      const samplePay = buildSamplePayments(user.uid, activePeriod).map((r) => ({
+      const samplePay = buildSamplePayments(uid, activePeriod).map((r) => ({
         ...r,
         companyId: cid,
       }));
       await bulkCreateSupplierPayments(samplePay);
-      await loadPeriodData(user.uid, activePeriod);
       showToast(`นำเข้าตัวอย่างการจ่ายเงิน ${formatPeriodLabel(activePeriod, true)} แล้ว`);
     } finally {
       setSeeding(false);
     }
   };
-
-  if (!authReady) {
-    return (
-      <div className="min-h-screen bg-slate-50 flex items-center justify-center text-sm text-slate-500">
-        กำลังเตรียมระบบ...
-      </div>
-    );
-  }
-
-  if (!user) {
-    return (
-      <div className="min-h-screen bg-slate-50 flex flex-col justify-between">
-        <header className="px-6 lg:px-10 py-5 border-b border-slate-200 bg-white flex items-center justify-between">
-          <span className="text-lg font-bold tracking-tight text-slate-900 whitespace-nowrap">
-            TaxFlow
-          </span>
-          <button
-            type="button"
-            disabled={signingIn}
-            onClick={handleGoogleSignIn}
-            className="px-4 py-2 text-sm font-medium text-white bg-[#1e3a5f] rounded-lg hover:bg-[#162d4a] disabled:opacity-50 transition-colors whitespace-nowrap"
-          >
-            {signingIn ? 'กำลังเข้าสู่ระบบ...' : 'เข้าสู่ระบบด้วย Google'}
-          </button>
-        </header>
-
-        <main className="flex-1 flex items-center justify-center px-6 py-16">
-          <div className="max-w-4xl w-full space-y-10">
-            <div className="space-y-4">
-              <p className="text-xs font-medium text-[#1e3a5f]">
-                ระบบจัดการเอกสารซื้อ ภาษีซื้อ และการจ่ายเงินสำหรับฝ่ายจัดซื้อและฝ่ายบัญชี (ปี 2569)
-              </p>
-              <h1 className="text-3xl sm:text-4xl font-semibold tracking-tight text-slate-900 leading-tight max-w-2xl">
-                ตรวจสอบภาษีซื้อ ส่งมอบเอกสารรายสัปดาห์ ติดตามวางบิล และสรุปการจ่ายซัพพลายเออร์ในที่เดียว
-              </h1>
-              <p className="text-base text-slate-600 leading-relaxed max-w-xl">
-                รองรับนำเข้าไฟล์ Excel รายงานภาษีซื้อและรายการจ่ายเงิน ตรวจความถูกต้องของ VAT 7%
-                ใบกำกับซ้ำ เอกสารรับ GRN พิมพ์ใบนำส่ง A4 และดูได้ว่าซัพพลายเออร์รายไหนจ่ายแล้ววันไหน
-              </p>
-              <div className="pt-2 flex flex-wrap items-center gap-3">
-                <button
-                  type="button"
-                  disabled={signingIn}
-                  onClick={handleGoogleSignIn}
-                  className="px-5 py-2.5 text-sm font-medium text-white bg-[#1e3a5f] rounded-lg hover:bg-[#162d4a] disabled:opacity-50 transition-colors whitespace-nowrap"
-                >
-                  {signingIn ? 'กำลังเข้าสู่ระบบ...' : 'เข้าสู่ระบบด้วย Google เพื่อเริ่มใช้งาน'}
-                </button>
-              </div>
-              {authError && <p className="text-sm text-red-700 pt-1">{authError}</p>}
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 border border-slate-200 rounded-xl bg-white divide-y sm:divide-y-0 sm:divide-x divide-slate-200">
-              <div className="p-5 space-y-1.5">
-                <p className="text-sm font-semibold text-slate-900">01. ตรวจสอบภาษีซื้อ</p>
-                <p className="text-xs text-slate-600 leading-relaxed">
-                  นำเข้า Excel ตรวจ VAT 7%, ยอดรวม, ใบซ้ำ และเช็ก GRN
-                </p>
-              </div>
-              <div className="p-5 space-y-1.5">
-                <p className="text-sm font-semibold text-slate-900">02. ส่งมอบบัญชีรายสัปดาห์</p>
-                <p className="text-xs text-slate-600 leading-relaxed">
-                  จัดชุดเอกสาร W1–W5 พิมพ์ใบนำส่ง A4 พร้อมช่องลงนาม
-                </p>
-              </div>
-              <div className="p-5 space-y-1.5">
-                <p className="text-sm font-semibold text-slate-900">03. ติดตามวางบิล</p>
-                <p className="text-xs text-slate-600 leading-relaxed">
-                  เทียบยอดคาดการณ์สิ้นเดือนกับเอกสารที่มาวางจริง
-                </p>
-              </div>
-              <div className="p-5 space-y-1.5">
-                <p className="text-sm font-semibold text-slate-900">04. สรุปการจ่ายเงิน</p>
-                <p className="text-xs text-slate-600 leading-relaxed">
-                  อัปโหลดข้อมูลการจ่าย ติดตามวันจ่ายและซัพที่จ่ายแล้ว
-                </p>
-              </div>
-            </div>
-          </div>
-        </main>
-
-        <footer className="px-6 py-4 text-center text-xs text-slate-500 border-t border-slate-200 bg-white">
-          TaxFlow · ระบบตรวจสอบภาษีซื้อ ส่งมอบบัญชี และสรุปการจ่ายเงิน
-        </footer>
-      </div>
-    );
-  }
 
   return (
     <div className="min-h-screen bg-slate-50 flex">
@@ -505,20 +427,20 @@ function WorkspaceApp() {
           })}
         </nav>
 
-        <div className="p-4 border-t border-slate-200 space-y-3">
-          <div className="text-xs">
-            <p className="font-medium text-slate-900 truncate">
-              {user.displayName || 'ผู้ใช้งาน'}
+        <div className="p-4 border-t border-slate-200 text-xs text-slate-500 space-y-2.5">
+          <div>
+            <p className="font-medium text-slate-700">ซิงก์ข้อมูลคลาวด์อัตโนมัติ</p>
+            <p className="mt-0.5 truncate text-slate-500" title={user.email || ''}>
+              {user.email || user.displayName || 'บัญชี Google'}
             </p>
-            <p className="text-slate-500 truncate">{user.email}</p>
           </div>
           <button
             type="button"
             onClick={handleSignOut}
-            className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 border border-slate-200 rounded-lg hover:bg-slate-50 transition-colors"
+            className="w-full flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors"
           >
             <LogOut className="w-3.5 h-3.5" />
-            ออกจากระบบ
+            <span>ออกจากระบบ</span>
           </button>
         </div>
       </aside>
@@ -559,14 +481,17 @@ function WorkspaceApp() {
                 );
               })}
             </nav>
-            <div className="p-4 border-t border-slate-200">
+            <div className="p-4 border-t border-slate-200 text-xs text-slate-500 space-y-2">
+              <p className="truncate font-medium text-slate-700">
+                {user.email || 'ซิงก์คลาวด์อัตโนมัติ'}
+              </p>
               <button
                 type="button"
                 onClick={handleSignOut}
-                className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 border border-slate-200 rounded-lg"
+                className="w-full flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50"
               >
                 <LogOut className="w-3.5 h-3.5" />
-                ออกจากระบบ
+                <span>ออกจากระบบ</span>
               </button>
             </div>
           </div>
@@ -660,6 +585,41 @@ function WorkspaceApp() {
         </header>
 
         <main className="flex-1 p-4 lg:p-8 max-w-[1440px] w-full mx-auto">
+          {!dismissedMigration && migrationSummary.total > 0 && (
+            <div className="no-print mb-5 p-4 bg-white border border-slate-300 rounded-xl flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+              <div className="flex items-start gap-3 min-w-0">
+                <CloudUpload className="w-5 h-5 text-[#1e3a5f] shrink-0 mt-0.5" />
+                <div className="text-xs text-slate-700 leading-relaxed">
+                  <p className="font-semibold text-slate-900">
+                    พบข้อมูลที่เคยบันทึกไว้ในเครื่องนี้ ({migrationSummary.total} รายการ)
+                  </p>
+                  <p className="text-slate-500 mt-0.5">
+                    บริษัท {migrationSummary.companies} · ภาษีซื้อ {migrationSummary.invoices} · ใบนำส่ง{' '}
+                    {migrationSummary.batches} · วางบิล {migrationSummary.billings} · การจ่าย{' '}
+                    {migrationSummary.payments} — อัปโหลดขึ้นคลาวด์เพื่อให้ซิงก์กับทุกเครื่อง
+                  </p>
+                </div>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setDismissedMigration(true)}
+                  className="px-3 py-1.5 text-xs font-medium text-slate-600 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 whitespace-nowrap"
+                >
+                  ไว้ก่อน
+                </button>
+                <button
+                  type="button"
+                  disabled={migrating}
+                  onClick={handleMigrateLocalToCloud}
+                  className="px-3.5 py-1.5 text-xs font-medium text-white bg-[#1e3a5f] rounded-lg hover:bg-[#162d4a] disabled:opacity-50 whitespace-nowrap"
+                >
+                  {migrating ? 'กำลังอัปโหลด...' : 'อัปโหลดขึ้นคลาวด์'}
+                </button>
+              </div>
+            </div>
+          )}
+
           {activeTab === 'overview' && (
             <OverviewView
               period={activePeriod}
@@ -676,7 +636,7 @@ function WorkspaceApp() {
 
           {activeTab === 'verify' && (
             <TaxVerificationView
-              ownerId={user.uid}
+              ownerId={uid}
               companyId={activeCompany.id}
               companyMeta={{
                 name: activeCompany.name,
@@ -689,7 +649,6 @@ function WorkspaceApp() {
               loading={loadingData}
               onCreateInvoice={async (data) => {
                 await createInvoice({ ...data, companyId: activeCompany.id });
-                await loadPeriodData(user.uid, activePeriod);
                 showToast('เพิ่มรายการภาษีซื้อแล้ว');
               }}
               onBulkImport={async (creates, updates, skippedCount) => {
@@ -701,7 +660,6 @@ function WorkspaceApp() {
                     : Promise.resolve(0),
                   updates.length > 0 ? bulkUpdateInvoices(updates) : Promise.resolve(0),
                 ]);
-                await loadPeriodData(user.uid, activePeriod);
                 const parts: string[] = [];
                 if (added > 0) parts.push(`เพิ่มใหม่ ${added}`);
                 if (updated > 0) parts.push(`อัปเดต ${updated}`);
@@ -710,18 +668,13 @@ function WorkspaceApp() {
               }}
               onQuickUpdate={async (id, patch) => {
                 await updateInvoiceVerification(id, patch);
-                setInvoices((prev) =>
-                  prev.map((inv) => (inv.id === id ? { ...inv, ...patch } : inv))
-                );
               }}
               onFullUpdate={async (id, patch) => {
                 await updateInvoiceFull(id, patch);
-                await loadPeriodData(user.uid, activePeriod);
                 showToast('บันทึกการแก้ไขเรียบร้อยแล้ว');
               }}
               onDelete={async (id) => {
                 await deleteInvoice(id);
-                setInvoices((prev) => prev.filter((inv) => inv.id !== id));
                 showToast('ลบรายการเรียบร้อยแล้ว');
               }}
               onStartHandoverWithSelected={(ids) => {
@@ -737,7 +690,7 @@ function WorkspaceApp() {
           {activeTab === 'handover' && (
             <HandoverView
               key={handoverKey}
-              ownerId={user.uid}
+              ownerId={uid}
               settings={{
                 ...settings,
                 companyName: activeCompany.name,
@@ -757,17 +710,14 @@ function WorkspaceApp() {
                   { ...batch, companyId: activeCompany.id },
                   invIds
                 );
-                await loadPeriodData(user.uid, activePeriod);
                 showToast('สร้างใบนำส่งเอกสารให้บัญชีเรียบร้อยแล้ว');
               }}
               onUpdateStatus={async (batchId, status: HandoverStatus, notes, linkedIds) => {
                 await updateHandoverStatus(batchId, status, notes, linkedIds);
-                await loadPeriodData(user.uid, activePeriod);
                 showToast('อัปเดตสถานะใบนำส่งแล้ว');
               }}
               onDeleteBatch={async (batchId, linkedIds) => {
                 await deleteHandoverBatch(batchId, linkedIds);
-                await loadPeriodData(user.uid, activePeriod);
                 showToast('ลบชุดใบนำส่งแล้ว');
               }}
             />
@@ -775,36 +725,31 @@ function WorkspaceApp() {
 
           {activeTab === 'billing' && (
             <BillingTrackerView
-              ownerId={user.uid}
+              ownerId={uid}
               period={activePeriod}
               invoices={companyInvoices}
               trackers={companyBillings}
               loading={loadingData}
               onCreate={async (data) => {
                 await createBillingTracker({ ...data, companyId: activeCompany.id });
-                await loadPeriodData(user.uid, activePeriod);
                 showToast('เพิ่มรายการคาดการณ์วางบิลแล้ว');
               }}
               onBulkCreate={async (items) => {
                 const count = await bulkCreateBillingTrackers(
                   items.map((it) => ({ ...it, companyId: activeCompany.id }))
                 );
-                await loadPeriodData(user.uid, activePeriod);
                 showToast(`ดึงยอดคาดการณ์ใหม่ ${count} ผู้ขายเรียบร้อยแล้ว`);
               }}
               onRecordActual={async (id, patch) => {
                 await updateBillingActual(id, patch);
-                await loadPeriodData(user.uid, activePeriod);
                 showToast('บันทึกยอดวางบิลจริงเรียบร้อยแล้ว');
               }}
               onUpdateFull={async (id, patch) => {
                 await updateBillingFull(id, patch);
-                await loadPeriodData(user.uid, activePeriod);
                 showToast('อัปเดตข้อมูลวางบิลแล้ว');
               }}
               onDelete={async (id) => {
                 await deleteBillingTracker(id);
-                setBillings((prev) => prev.filter((b) => b.id !== id));
                 showToast('ลบรายการวางบิลแล้ว');
               }}
             />
@@ -812,7 +757,7 @@ function WorkspaceApp() {
 
           {activeTab === 'payments' && (
             <PaymentsView
-              ownerId={user.uid}
+              ownerId={uid}
               period={activePeriod}
               payments={companyPayments}
               billings={companyBillings}
@@ -820,14 +765,12 @@ function WorkspaceApp() {
               loading={loadingData}
               onCreate={async (data) => {
                 await createSupplierPayment({ ...data, companyId: activeCompany.id });
-                await loadPeriodData(user.uid, activePeriod);
                 showToast('เพิ่มรายการจ่ายเงินเรียบร้อยแล้ว');
               }}
               onBulkCreate={async (items) => {
                 const count = await bulkCreateSupplierPayments(
                   items.map((it) => ({ ...it, companyId: activeCompany.id }))
                 );
-                await loadPeriodData(user.uid, activePeriod);
                 showToast(`ดึงยอดรอจ่ายใหม่ ${count} รายการ`);
               }}
               onBulkImportDelta={async (creates, updates, skippedCount) => {
@@ -841,7 +784,6 @@ function WorkspaceApp() {
                     ? bulkUpdateSupplierPayments(updates)
                     : Promise.resolve(0),
                 ]);
-                await loadPeriodData(user.uid, activePeriod);
                 const parts: string[] = [];
                 if (added > 0) parts.push(`เพิ่มใหม่ ${added}`);
                 if (updated > 0) parts.push(`อัปเดต ${updated}`);
@@ -850,17 +792,14 @@ function WorkspaceApp() {
               }}
               onRecordPaid={async (id, patch) => {
                 await recordSupplierPaymentPaid(id, patch);
-                await loadPeriodData(user.uid, activePeriod);
                 showToast('บันทึกการจ่ายเงินเรียบร้อยแล้ว');
               }}
               onUpdateFull={async (id, patch) => {
                 await updateSupplierPaymentFull(id, patch);
-                await loadPeriodData(user.uid, activePeriod);
                 showToast('อัปเดตรายการจ่ายเงินแล้ว');
               }}
               onDelete={async (id) => {
                 await deleteSupplierPayment(id);
-                setPayments((prev) => prev.filter((p) => p.id !== id));
                 showToast('ลบรายการจ่ายเงินแล้ว');
               }}
               onLoadSample={handleLoadSamplePaymentsOnly}
@@ -888,36 +827,26 @@ function WorkspaceApp() {
                 showToast(`สลับไปยัง "${label}" แล้ว`);
               }}
               onCreateCompany={async (data) => {
-                const created = await createCompany(user.uid, data);
-                setCompanies((prev) =>
-                  [...prev, created].sort((a, b) => a.name.localeCompare(b.name, 'th'))
-                );
+                const created = await createCompany(uid, data);
                 handleSelectCompany(created.id);
                 showToast(`เพิ่มและสลับไปยัง "${created.name}" แล้ว`);
               }}
               onUpdateCompany={async (cid, data) => {
                 await updateCompanyProfile(cid, data);
-                setCompanies((prev) =>
-                  prev
-                    .map((c) => (c.id === cid ? { ...c, ...data } : c))
-                    .sort((a, b) => a.name.localeCompare(b.name, 'th'))
-                );
                 showToast('บันทึกข้อมูลบริษัทเรียบร้อยแล้ว');
               }}
               onDeleteCompany={async (cid) => {
                 await deleteCompanyProfile(cid);
-                setCompanies((prev) => prev.filter((c) => c.id !== cid));
                 if (activeCompanyId === cid) {
                   handleSelectCompany(DEFAULT_COMPANY_ID);
                 }
                 showToast('ลบบริษัทเรียบร้อยแล้ว');
               }}
               onSave={async (data) => {
-                await saveCompanySettings(user.uid, data);
-                setSettings({ ...data, ownerId: user.uid });
+                await saveCompanySettings(uid, data);
+                setSettings({ ...data, ownerId: uid });
                 if (data.activePeriod !== activePeriod) {
                   setActivePeriod(data.activePeriod);
-                  await loadPeriodData(user.uid, data.activePeriod);
                 }
                 showToast('บันทึกการตั้งค่าบริษัทหลักเรียบร้อยแล้ว');
               }}
@@ -1094,9 +1023,78 @@ function WorkspaceApp() {
 }
 
 export default function App() {
+  const [authReady, setAuthReady] = useState(false);
+  const [user, setUser] = useState<User | null>(null);
+  const [signingIn, setSigningIn] = useState(false);
+  const [authError, setAuthError] = useState('');
+
+  useEffect(() => {
+    void testConnection();
+    const unsub = onAuthStateChanged(auth, (nextUser) => {
+      setUser(nextUser);
+      setAuthReady(true);
+    });
+    return unsub;
+  }, []);
+
+  const handleGoogleSignIn = async () => {
+    setSigningIn(true);
+    setAuthError('');
+    try {
+      await signInWithPopup(auth, googleProvider);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setAuthError(`เข้าสู่ระบบไม่สำเร็จ: ${msg}`);
+    } finally {
+      setSigningIn(false);
+    }
+  };
+
+  if (!authReady) {
+    return (
+      <div className="min-h-screen bg-slate-50 flex items-center justify-center">
+        <p className="text-sm text-slate-500">กำลังเชื่อมต่อระบบคลาวด์...</p>
+      </div>
+    );
+  }
+
+  if (!user) {
+    return (
+      <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
+        <div className="w-full max-w-xl">
+          <p className="text-xs font-medium text-slate-600 mb-3">
+            ระบบจัดการเอกสารซื้อ ภาษีซื้อ และการจ่ายเงินสำหรับฝ่ายจัดซื้อและฝ่ายบัญชี (ปี 2569)
+          </p>
+          <h1 className="text-3xl sm:text-4xl font-bold tracking-tight text-slate-900 leading-tight">
+            ตรวจสอบภาษีซื้อ ส่งมอบเอกสารรายสัปดาห์ ติดตามวางบิล และสรุปการจ่ายซัพพลายเออร์ในที่เดียว
+          </h1>
+          <p className="mt-4 text-sm text-slate-600 leading-relaxed">
+            เข้าสู่ระบบด้วยบัญชี Google เดียวกันในแต่ละเครื่อง เพื่อซิงก์ข้อมูลบริษัท รายงานภาษีซื้อ ใบนำส่งเอกสาร และการจ่ายเงินข้ามเครื่องแบบเรียลไทม์อัตโนมัติ
+          </p>
+
+          <div className="mt-7 flex flex-col items-start gap-3">
+            <button
+              type="button"
+              disabled={signingIn}
+              onClick={handleGoogleSignIn}
+              className="px-6 py-3 text-sm font-semibold text-white bg-[#1e3a5f] rounded-lg hover:bg-[#162d4a] transition-colors disabled:opacity-50"
+            >
+              {signingIn ? 'กำลังเข้าสู่ระบบ...' : 'เข้าสู่ระบบด้วย Google เพื่อซิงก์ข้อมูล'}
+            </button>
+            {authError && (
+              <div className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg px-3.5 py-2.5 leading-relaxed">
+                {authError}
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <ErrorBoundary>
-      <WorkspaceApp />
+      <WorkspaceApp user={user} />
     </ErrorBoundary>
   );
 }
