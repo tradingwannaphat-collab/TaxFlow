@@ -14,18 +14,25 @@ import {
   ArrowRight,
   CalendarClock,
   CheckCircle2,
+  ClipboardList,
   FileSpreadsheet,
   Send,
   Wallet,
 } from 'lucide-react';
 import type {
   BillingTracker,
+  DocIssue,
   HandoverBatch,
   SupplierPayment,
   TaxInvoice,
 } from '../types/tax';
 import { roundMoney } from '../types/tax';
-import { formatMoney, formatPeriodLabel } from '../lib/audit';
+import {
+  formatMoney,
+  formatPeriodLabel,
+  getCurrentThaiDateStr,
+  getSortableDateKey,
+} from '../lib/audit';
 
 interface OverviewViewProps {
   period: string;
@@ -33,8 +40,9 @@ interface OverviewViewProps {
   batches: HandoverBatch[];
   billings: BillingTracker[];
   payments: SupplierPayment[];
+  docIssues?: DocIssue[];
   loading: boolean;
-  onNavigate: (tab: 'verify' | 'handover' | 'billing' | 'payments') => void;
+  onNavigate: (tab: 'verify' | 'issues' | 'handover' | 'billing' | 'payments') => void;
   onLoadSample: () => Promise<void>;
   seeding: boolean;
 }
@@ -45,6 +53,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
   batches,
   billings,
   payments,
+  docIssues = [],
   loading,
   onNavigate,
   onLoadSample,
@@ -78,6 +87,19 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
         .reduce((s, p) => s + p.netAmount, 0)
     );
 
+    const todayKey = getSortableDateKey(getCurrentThaiDateStr());
+    const activeDocIssues = docIssues.filter(
+      (d) => d.status === 'open' || d.status === 'following_up' || d.status === 'waiting_sender'
+    );
+    const overdueDocIssues = activeDocIssues.filter((d) => {
+      const k = getSortableDateKey(d.followUpDate);
+      return Boolean(k && todayKey && k < todayKey);
+    }).length;
+    const waitingDocIssues = activeDocIssues.filter(
+      (d) => d.status === 'open' || d.status === 'waiting_sender'
+    ).length;
+    const resolvedDocIssues = docIssues.filter((d) => d.status === 'resolved').length;
+
     return {
       base,
       vat,
@@ -95,8 +117,12 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
       totalPayCount: activePayments.length,
       paidAmount,
       unpaidAmount,
+      activeDocIssuesCount: activeDocIssues.length,
+      overdueDocIssues,
+      waitingDocIssues,
+      resolvedDocIssues,
     };
-  }, [invoices, billings, payments]);
+  }, [invoices, billings, payments, docIssues]);
 
   const weeklyChartData = useMemo(() => {
     return [1, 2, 3, 4, 5].map((w) => {
@@ -314,6 +340,52 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
           </p>
         </button>
       </div>
+
+      {/* Document Follow-up Issues Banner */}
+      <button
+        type="button"
+        onClick={() => onNavigate('issues')}
+        className="w-full text-left px-5 py-4 bg-white border border-slate-200 rounded-lg hover:border-slate-300 transition-colors flex flex-col sm:flex-row sm:items-center justify-between gap-3 group"
+      >
+        <div className="flex items-start sm:items-center gap-3 min-w-0">
+          <ClipboardList className="w-4 h-4 text-[#1e3a5f] shrink-0 mt-0.5 sm:mt-0" />
+          <div className="min-w-0">
+            <p className="text-sm font-semibold text-slate-900">
+              ติดตามปัญหาเอกสารกับผู้ส่งเอกสาร
+            </p>
+            <p className="text-xs text-slate-600 mt-0.5 tabular-nums">
+              ค้างติดตาม{' '}
+              <strong className="font-semibold font-mono text-slate-900">
+                {stats.activeDocIssuesCount}
+              </strong>{' '}
+              รายการ
+              {stats.overdueDocIssues > 0 && (
+                <>
+                  {' '}
+                  · เกินกำหนด{' '}
+                  <strong className="font-semibold font-mono text-red-700">
+                    {stats.overdueDocIssues}
+                  </strong>{' '}
+                  รายการ
+                </>
+              )}{' '}
+              · เปิดเรื่อง/รอผู้ส่งแก้ไข{' '}
+              <strong className="font-semibold font-mono text-amber-700">
+                {stats.waitingDocIssues}
+              </strong>{' '}
+              รายการ · ปิดเรื่องแล้ว{' '}
+              <strong className="font-semibold font-mono text-emerald-700">
+                {stats.resolvedDocIssues}
+              </strong>{' '}
+              รายการ
+            </p>
+          </div>
+        </div>
+        <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[#1e3a5f] whitespace-nowrap shrink-0">
+          เปิดหน้าติดตามปัญหา
+          <ArrowRight className="w-4 h-4 text-slate-400 group-hover:text-[#1e3a5f] transition-colors" />
+        </span>
+      </button>
 
       {/* Charts */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">

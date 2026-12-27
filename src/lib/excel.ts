@@ -1,6 +1,7 @@
 import * as XLSX from 'xlsx';
 import type {
   BillingTracker,
+  DocIssue,
   PaymentMethod,
   PaymentStatus,
   SupplierPayment,
@@ -8,6 +9,9 @@ import type {
 } from '../types/tax';
 import {
   BILLING_STATUS_META,
+  DOC_ISSUE_PRIORITY_META,
+  DOC_ISSUE_STATUS_META,
+  DOC_ISSUE_TYPE_META,
   FIELD_LIMITS,
   PAYMENT_METHOD_LABEL,
   PAYMENT_STATUS_META,
@@ -177,12 +181,23 @@ function mapColumns(matrix: unknown[][], headerIdx: number): Record<string, numb
   return mapping;
 }
 
+function normalizeImportedTaxId(raw: unknown): string {
+  const cleaned = cleanTaxId(raw);
+  const digits = cleaned.replace(/\D/g, '');
+  if (!cleaned.includes('-') && (digits.length === 11 || digits.length === 12)) {
+    return digits.padStart(13, '0');
+  }
+  return cleaned;
+}
+
 export async function parseTaxExcelFile(
   file: File,
   vatRate = 7
 ): Promise<ExcelParseResult> {
-  const buf = await file.arrayBuffer();
-  const workbook = XLSX.read(buf, { type: 'array' });
+  const isCsv = file.name.toLowerCase().endsWith('.csv');
+  const workbook = isCsv
+    ? XLSX.read(await file.text(), { type: 'string', raw: true })
+    : XLSX.read(await file.arrayBuffer(), { type: 'array' });
   const sheetName = workbook.SheetNames[0];
   const sheet = workbook.Sheets[sheetName];
   const matrix = XLSX.utils.sheet_to_json<unknown[]>(sheet, {
@@ -279,7 +294,7 @@ export async function parseTaxExcelFile(
       colMap.remarks !== undefined ? row[colMap.remarks] : '',
       FIELD_LIMITS.remarks
     );
-    const vendorTaxId = cleanTaxId(
+    const vendorTaxId = normalizeImportedTaxId(
       colMap.vendorTaxId !== undefined ? row[colMap.vendorTaxId] : ''
     );
 
@@ -1274,3 +1289,49 @@ export function classifyPaymentImportRows(
 
   return results;
 }
+
+export function exportDocIssuesExcel(
+  issues: DocIssue[],
+  period: string,
+  companyName = 'บริษัท'
+): void {
+  const sheetRows = issues.map((it, idx) => ({
+    ลำดับ: idx + 1,
+    หัวข้อปัญหา: DOC_ISSUE_TYPE_META[it.issueType]?.label || it.issueType,
+    ความเร่งด่วน: DOC_ISSUE_PRIORITY_META[it.priority]?.label || it.priority,
+    สถานะ: DOC_ISSUE_STATUS_META[it.status]?.label || it.status,
+    ผู้ส่งเอกสารที่ต้องติดตาม: it.docSender || '-',
+    ชื่อผู้ขาย: it.vendorName,
+    เลขที่ใบกำกับภาษี: it.invoiceNo || '-',
+    'PO / GRN': it.poGrnRef || '-',
+    เอกสารที่ขาด: it.missingDocs.join(', ') || '-',
+    'มูลค่า (บาท)': roundMoney(it.amount),
+    วันที่แจ้งปัญหา: it.reportedDate || '-',
+    กำหนดติดตามผล: it.followUpDate || '-',
+    วันที่ปิดเรื่อง: it.resolvedDate || '-',
+    บันทึกล่าสุด: it.lastContactNote || '',
+  }));
+
+  const ws = XLSX.utils.json_to_sheet(sheetRows);
+  ws['!cols'] = [
+    { wch: 7 },
+    { wch: 44 },
+    { wch: 12 },
+    { wch: 16 },
+    { wch: 24 },
+    { wch: 34 },
+    { wch: 18 },
+    { wch: 20 },
+    { wch: 30 },
+    { wch: 15 },
+    { wch: 14 },
+    { wch: 14 },
+    { wch: 14 },
+    { wch: 42 },
+  ];
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, ws, 'ติดตามปัญหาเอกสาร');
+  const safeComp = companyName.replace(/[\\/:*?"<>|]/g, '').slice(0, 24).trim() || 'company';
+  XLSX.writeFile(wb, `ติดตามปัญหาเอกสาร_${safeComp}_${period}.xlsx`);
+}
+

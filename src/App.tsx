@@ -8,6 +8,7 @@ import {
   LayoutDashboard,
   LogOut,
   Menu,
+  MessageSquareWarning,
   Plus,
   Settings,
   Wallet,
@@ -24,6 +25,7 @@ import type {
   BillingTracker,
   Company,
   CompanySettings,
+  DocIssue,
   HandoverBatch,
   HandoverStatus,
   SupplierPayment,
@@ -31,41 +33,56 @@ import type {
 } from './types/tax';
 import { DEFAULT_COMPANY_ID } from './types/tax';
 import {
+  SHARE_MEMBER_EMAIL,
+  SHARE_OWNER_EMAIL,
   bulkCreateBillingTrackers,
+  bulkCreateDocIssues,
   bulkCreateInvoices,
   bulkCreateSupplierPayments,
   bulkUpdateInvoices,
   bulkUpdateSupplierPayments,
   createBillingTracker,
   createCompany,
+  createDocIssue,
   createHandoverBatchWithInvoices,
   createInvoice,
   createSupplierPayment,
   defaultCompanySettings,
   deleteBillingTracker,
+  deleteCompanyPeriodInvoices,
   deleteCompanyProfile,
+  deleteDocIssue,
   deleteHandoverBatch,
   deleteInvoice,
   deleteSupplierPayment,
+  ensureOwnerShareGrant,
   fetchCompanySettings,
+  fetchOwnerShareStatus,
   getLocalMigrationSummary,
   migrateLocalDataToCloud,
   recordSupplierPaymentPaid,
+  replaceCompanyPeriodInvoices,
   resequenceCompanyPeriodInvoices,
+  revokeOwnerShareGrant,
   saveCompanySettings,
   subscribeBillingTrackers,
   subscribeCompanies,
+  subscribeDocIssues,
   subscribeHandoverBatches,
   subscribeInvoices,
+  subscribeSharedWorkspaceAccess,
   subscribeSupplierPayments,
   updateBillingActual,
   updateBillingFull,
   updateCompanyProfile,
+  updateDocIssueFollowUp,
+  updateDocIssueFull,
   updateHandoverStatus,
   updateInvoiceFull,
   updateInvoiceVerification,
   updateSupplierPaymentFull,
   type LocalMigrationSummary,
+  type WorkspaceAccessGrant,
 } from './lib/firestoreService';
 import {
   buildSampleBillingTrackers,
@@ -83,12 +100,13 @@ import {
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { OverviewView } from './components/OverviewView';
 import { TaxVerificationView } from './components/TaxVerificationView';
+import { DocIssuesView } from './components/DocIssuesView';
 import { HandoverView } from './components/HandoverView';
 import { BillingTrackerView } from './components/BillingTrackerView';
 import { PaymentsView } from './components/PaymentsView';
 import { SettingsView } from './components/SettingsView';
 
-type TabKey = 'overview' | 'verify' | 'handover' | 'billing' | 'payments' | 'settings';
+type TabKey = 'overview' | 'verify' | 'issues' | 'handover' | 'billing' | 'payments' | 'settings';
 
 const NAV_ITEMS: {
   key: TabKey;
@@ -97,6 +115,7 @@ const NAV_ITEMS: {
 }[] = [
   { key: 'overview', label: 'ภาพรวม', icon: LayoutDashboard },
   { key: 'verify', label: 'ตรวจสอบภาษีซื้อ', icon: FileSpreadsheet },
+  { key: 'issues', label: 'ติดตามปัญหาเอกสาร', icon: MessageSquareWarning },
   { key: 'handover', label: 'ส่งมอบเอกสารบัญชี', icon: ClipboardCheck },
   { key: 'billing', label: 'ติดตามวางบิล', icon: CalendarClock },
   { key: 'payments', label: 'สรุปการจ่ายเงิน', icon: Wallet },
@@ -104,7 +123,25 @@ const NAV_ITEMS: {
 ];
 
 function WorkspaceApp({ user }: { user: User }) {
-  const uid = user.uid;
+  const userEmail = (user.email || '').trim().toLowerCase();
+  const isShareOwner = userEmail === SHARE_OWNER_EMAIL && user.emailVerified;
+  const isShareMember = userEmail === SHARE_MEMBER_EMAIL && user.emailVerified;
+
+  const [sharedGrant, setSharedGrant] = useState<WorkspaceAccessGrant | null>(null);
+  const [ownerShareActive, setOwnerShareActive] = useState(false);
+  const [selectedWorkspace, setSelectedWorkspace] = useState<'own' | 'shared'>(() => {
+    try {
+      const saved = window.localStorage.getItem('taxflow_workspace_mode');
+      if (saved === 'own' || saved === 'shared') return saved;
+    } catch {
+      // ignore storage errors
+    }
+    return isShareMember ? 'shared' : 'own';
+  });
+
+  const isViewingShared = isShareMember && selectedWorkspace === 'shared' && Boolean(sharedGrant);
+  const uid = isViewingShared && sharedGrant ? sharedGrant.ownerId : user.uid;
+
   const [activeTab, setActiveTab] = useState<TabKey>('overview');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
@@ -138,6 +175,7 @@ function WorkspaceApp({ user }: { user: User }) {
   const [batches, setBatches] = useState<HandoverBatch[]>([]);
   const [billings, setBillings] = useState<BillingTracker[]>([]);
   const [payments, setPayments] = useState<SupplierPayment[]>([]);
+  const [docIssues, setDocIssues] = useState<DocIssue[]>([]);
   const [loadingData, setLoadingData] = useState(true);
   const [seeding, setSeeding] = useState(false);
   const [toast, setToast] = useState<string>('');
@@ -154,6 +192,79 @@ function WorkspaceApp({ user }: { user: User }) {
     setToast(msg);
     window.setTimeout(() => setToast((t) => (t === msg ? '' : t)), 3200);
   }, []);
+
+  // Auto-register share grant when knichari3@gmail.com signs in (unless manually paused)
+  useEffect(() => {
+    if (!isShareOwner) return;
+    let active = true;
+    const pauseKey = `taxflow_share_paused_${user.uid}`;
+    (async () => {
+      try {
+        const paused = window.localStorage.getItem(pauseKey) === '1';
+        if (paused) {
+          const existing = await fetchOwnerShareStatus(SHARE_MEMBER_EMAIL);
+          if (active) setOwnerShareActive(Boolean(existing && existing.ownerId === user.uid));
+          return;
+        }
+        await ensureOwnerShareGrant(user.uid, userEmail, SHARE_MEMBER_EMAIL);
+        if (active) setOwnerShareActive(true);
+      } catch (err) {
+        console.error('Failed to ensure share grant:', err);
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, [isShareOwner, user.uid, userEmail]);
+
+  // Listen in real time for share grant when tradingwannaphat@gmail.com signs in
+  useEffect(() => {
+    if (!isShareMember) {
+      setSharedGrant(null);
+      return;
+    }
+    return subscribeSharedWorkspaceAccess(userEmail, (grant) => {
+      setSharedGrant(grant);
+    });
+  }, [isShareMember, userEmail]);
+
+  const handleSwitchWorkspace = useCallback((mode: 'own' | 'shared') => {
+    setSelectedWorkspace(mode);
+    setActiveCompanyId(DEFAULT_COMPANY_ID);
+    setPreselectedHandoverIds([]);
+    setHandoverKey((k) => k + 1);
+    try {
+      window.localStorage.setItem('taxflow_workspace_mode', mode);
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
+
+  const handleToggleOwnerShare = useCallback(
+    async (nextActive: boolean) => {
+      const pauseKey = `taxflow_share_paused_${user.uid}`;
+      if (nextActive) {
+        await ensureOwnerShareGrant(user.uid, userEmail, SHARE_MEMBER_EMAIL);
+        try {
+          window.localStorage.removeItem(pauseKey);
+        } catch {
+          // ignore
+        }
+        setOwnerShareActive(true);
+        showToast(`เปิดแชร์ข้อมูลให้ ${SHARE_MEMBER_EMAIL} แล้ว`);
+      } else {
+        await revokeOwnerShareGrant(SHARE_MEMBER_EMAIL);
+        try {
+          window.localStorage.setItem(pauseKey, '1');
+        } catch {
+          // ignore
+        }
+        setOwnerShareActive(false);
+        showToast(`หยุดแชร์ข้อมูลให้ ${SHARE_MEMBER_EMAIL} แล้ว`);
+      }
+    },
+    [user.uid, userEmail, showToast]
+  );
 
   // Load initial settings & subscribe to companies list for live cross-device sync
   useEffect(() => {
@@ -188,10 +299,10 @@ function WorkspaceApp({ user }: { user: User }) {
     };
   }, [uid]);
 
-  // Real-time cross-device sync for the active period across all 4 collections
+  // Real-time cross-device sync for the active period across all 5 collections
   useEffect(() => {
     setLoadingData(true);
-    let pending = 4;
+    let pending = 5;
     const markReady = () => {
       pending -= 1;
       if (pending <= 0) setLoadingData(false);
@@ -213,19 +324,24 @@ function WorkspaceApp({ user }: { user: User }) {
       setPayments(rows);
       markReady();
     });
+    const unsubIssues = subscribeDocIssues(uid, activePeriod, (rows) => {
+      setDocIssues(rows);
+      markReady();
+    });
 
     return () => {
       unsubInv();
       unsubBatch();
       unsubBill();
       unsubPay();
+      unsubIssues();
     };
   }, [uid, activePeriod]);
 
   const handleMigrateLocalToCloud = async () => {
     setMigrating(true);
     try {
-      const count = await migrateLocalDataToCloud(uid);
+      const count = await migrateLocalDataToCloud(user.uid);
       setMigrationSummary({
         companies: 0,
         invoices: 0,
@@ -299,6 +415,10 @@ function WorkspaceApp({ user }: { user: User }) {
   const companyPayments = useMemo(
     () => payments.filter((r) => (r.companyId || DEFAULT_COMPANY_ID) === activeCompany.id),
     [payments, activeCompany.id]
+  );
+  const companyDocIssues = useMemo(
+    () => docIssues.filter((r) => (r.companyId || DEFAULT_COMPANY_ID) === activeCompany.id),
+    [docIssues, activeCompany.id]
   );
 
   const handleQuickCreateCompany = async (e: React.FormEvent) => {
@@ -429,8 +549,47 @@ function WorkspaceApp({ user }: { user: User }) {
         </nav>
 
         <div className="p-4 border-t border-slate-200 text-xs text-slate-500 space-y-2.5">
+          {isShareMember && (
+            <div className="space-y-1 pb-2.5 border-b border-slate-200">
+              <p className="text-[11px] font-medium text-slate-500">พื้นที่ข้อมูล</p>
+              {sharedGrant ? (
+                <div className="grid grid-cols-1 gap-1">
+                  <button
+                    type="button"
+                    onClick={() => handleSwitchWorkspace('shared')}
+                    className={`w-full text-left px-2.5 py-1.5 rounded-md border text-[11px] font-medium transition-colors truncate ${
+                      isViewingShared
+                        ? 'bg-[#1e3a5f]/5 border-[#1e3a5f] text-[#1e3a5f]'
+                        : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'
+                    }`}
+                  >
+                    แชร์จาก {SHARE_OWNER_EMAIL.split('@')[0]}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleSwitchWorkspace('own')}
+                    className={`w-full text-left px-2.5 py-1.5 rounded-md border text-[11px] font-medium transition-colors truncate ${
+                      !isViewingShared
+                        ? 'bg-[#1e3a5f]/5 border-[#1e3a5f] text-[#1e3a5f]'
+                        : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'
+                    }`}
+                  >
+                    ข้อมูลของฉัน
+                  </button>
+                </div>
+              ) : (
+                <p className="text-[11px] text-amber-700 leading-relaxed">
+                  รอ {SHARE_OWNER_EMAIL} เปิดแอป 1 ครั้งเพื่อเชื่อมข้อมูล
+                </p>
+              )}
+            </div>
+          )}
           <div>
-            <p className="font-medium text-slate-700">ซิงก์ข้อมูลคลาวด์อัตโนมัติ</p>
+            <p className="font-medium text-slate-700">
+              {isViewingShared
+                ? `กำลังดูข้อมูลจาก ${SHARE_OWNER_EMAIL.split('@')[0]}`
+                : 'ซิงก์ข้อมูลคลาวด์อัตโนมัติ'}
+            </p>
             <p className="mt-0.5 truncate text-slate-500" title={user.email || ''}>
               {user.email || user.displayName || 'บัญชี Google'}
             </p>
@@ -483,6 +642,38 @@ function WorkspaceApp({ user }: { user: User }) {
               })}
             </nav>
             <div className="p-4 border-t border-slate-200 text-xs text-slate-500 space-y-2">
+              {isShareMember && sharedGrant && (
+                <div className="grid grid-cols-1 gap-1 pb-2 border-b border-slate-200">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      handleSwitchWorkspace('shared');
+                      setMobileMenuOpen(false);
+                    }}
+                    className={`w-full text-left px-2.5 py-1.5 rounded-md border text-[11px] font-medium truncate ${
+                      isViewingShared
+                        ? 'bg-[#1e3a5f]/5 border-[#1e3a5f] text-[#1e3a5f]'
+                        : 'bg-white border-slate-200 text-slate-600'
+                    }`}
+                  >
+                    แชร์จาก {SHARE_OWNER_EMAIL.split('@')[0]}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      handleSwitchWorkspace('own');
+                      setMobileMenuOpen(false);
+                    }}
+                    className={`w-full text-left px-2.5 py-1.5 rounded-md border text-[11px] font-medium truncate ${
+                      !isViewingShared
+                        ? 'bg-[#1e3a5f]/5 border-[#1e3a5f] text-[#1e3a5f]'
+                        : 'bg-white border-slate-200 text-slate-600'
+                    }`}
+                  >
+                    ข้อมูลของฉัน
+                  </button>
+                </div>
+              )}
               <p className="truncate font-medium text-slate-700">
                 {user.email || 'ซิงก์คลาวด์อัตโนมัติ'}
               </p>
@@ -586,7 +777,7 @@ function WorkspaceApp({ user }: { user: User }) {
         </header>
 
         <main className="flex-1 p-4 lg:p-8 max-w-[1440px] w-full mx-auto">
-          {!dismissedMigration && migrationSummary.total > 0 && (
+          {!isViewingShared && !dismissedMigration && migrationSummary.total > 0 && (
             <div className="no-print mb-5 p-4 bg-white border border-slate-300 rounded-xl flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
               <div className="flex items-start gap-3 min-w-0">
                 <CloudUpload className="w-5 h-5 text-[#1e3a5f] shrink-0 mt-0.5" />
@@ -628,6 +819,7 @@ function WorkspaceApp({ user }: { user: User }) {
               batches={companyBatches}
               billings={companyBillings}
               payments={companyPayments}
+              docIssues={companyDocIssues}
               loading={loadingData}
               onNavigate={(tab) => setActiveTab(tab)}
               onLoadSample={handleLoadSample}
@@ -682,6 +874,30 @@ function WorkspaceApp({ user }: { user: User }) {
                 await resequenceCompanyPeriodInvoices(uid, activePeriod, activeCompany.id);
                 showToast('ลบรายการและเรียงลำดับใหม่แล้ว');
               }}
+              workspaceLabel={
+                isViewingShared
+                  ? `แชร์จาก ${SHARE_OWNER_EMAIL}`
+                  : `ข้อมูลของฉัน (${user.email || ''})`
+              }
+              onDeleteAll={async () => {
+                const deleted = await deleteCompanyPeriodInvoices(
+                  uid,
+                  activePeriod,
+                  activeCompany.id
+                );
+                showToast(`ลบรายการเดิมเรียบร้อยแล้ว (${deleted} รายการ)`);
+              }}
+              onReplaceAll={async (items) => {
+                const { deleted, created } = await replaceCompanyPeriodInvoices(
+                  uid,
+                  activePeriod,
+                  activeCompany.id,
+                  items.map((it) => ({ ...it, companyId: activeCompany.id }))
+                );
+                showToast(
+                  `ลบเดิม ${deleted} รายการ และนำเข้าใหม่ ${created} รายการ (เรียงตามวันที่แล้ว)`
+                );
+              }}
               onResequence={async () => {
                 const updated = await resequenceCompanyPeriodInvoices(
                   uid,
@@ -701,6 +917,40 @@ function WorkspaceApp({ user }: { user: User }) {
               }}
               onLoadSample={handleLoadSample}
               seeding={seeding}
+            />
+          )}
+
+          {activeTab === 'issues' && (
+            <DocIssuesView
+              ownerId={uid}
+              companyId={activeCompany.id}
+              companyName={activeCompany.name}
+              period={activePeriod}
+              issues={companyDocIssues}
+              invoices={companyInvoices}
+              loading={loadingData}
+              onCreate={async (data) => {
+                await createDocIssue({ ...data, companyId: activeCompany.id });
+                showToast('เพิ่มรายการติดตามปัญหาเอกสารแล้ว');
+              }}
+              onBulkCreate={async (items) => {
+                const count = await bulkCreateDocIssues(
+                  items.map((it) => ({ ...it, companyId: activeCompany.id }))
+                );
+                showToast(`ดึงรายการที่มีปัญหาเพิ่มแล้ว ${count} รายการ`);
+              }}
+              onUpdateFollowUp={async (id, patch) => {
+                await updateDocIssueFollowUp(id, patch);
+                showToast('บันทึกผลการติดตามเรียบร้อยแล้ว');
+              }}
+              onUpdateFull={async (id, patch) => {
+                await updateDocIssueFull(id, patch);
+                showToast('อัปเดตรายละเอียดปัญหาเอกสารแล้ว');
+              }}
+              onDelete={async (id) => {
+                await deleteDocIssue(id);
+                showToast('ลบรายการติดตามปัญหาแล้ว');
+              }}
             />
           )}
 
@@ -830,6 +1080,22 @@ function WorkspaceApp({ user }: { user: User }) {
               companies={companies}
               activeCompanyId={activeCompany.id}
               availableYears={availableYears}
+              sharing={
+                isShareOwner
+                  ? {
+                      mode: 'owner',
+                      targetEmail: SHARE_MEMBER_EMAIL,
+                      active: ownerShareActive,
+                      onToggle: handleToggleOwnerShare,
+                    }
+                  : isShareMember
+                  ? {
+                      mode: 'member',
+                      targetEmail: SHARE_OWNER_EMAIL,
+                      active: Boolean(sharedGrant),
+                    }
+                  : null
+              }
               onAddYear={(year) => {
                 const updated = saveCustomYear(year);
                 setCustomYears(updated);

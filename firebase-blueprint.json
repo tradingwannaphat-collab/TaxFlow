@@ -473,9 +473,155 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "WorkspaceAccess": {
+      "title": "WorkspaceAccess",
+      "description": "Explicit cross-account sharing grant allowing a verified team email to read and edit an owner workspace.",
+      "type": "object",
+      "properties": {
+        "memberEmail": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 200
+        },
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerEmail": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 200
+        },
+        "role": {
+          "type": "string",
+          "enum": ["editor"]
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["memberEmail", "ownerId", "ownerEmail", "role", "updatedAt"]
+    },
+    "DocIssue": {
+      "title": "DocIssue",
+      "description": "Purchasing document follow-up issue tracked with document senders and suppliers.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "period": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}$"
+        },
+        "issueType": {
+          "type": "string",
+          "enum": [
+            "grn_no_original",
+            "grn_incomplete_docs",
+            "grn_system_not_updated",
+            "grn_wrong_data",
+            "no_grn_has_docs",
+            "wrong_tax_invoice_info",
+            "vat_or_amount_mismatch",
+            "duplicate_invoice",
+            "missing_credit_note",
+            "late_or_crossed_period",
+            "missing_signature_stamp",
+            "other"
+          ]
+        },
+        "invoiceNo": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "poGrnRef": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "vendorName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "docSender": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "missingDocs": {
+          "type": "array"
+        },
+        "amount": {
+          "type": "number"
+        },
+        "priority": {
+          "type": "string",
+          "enum": ["high", "medium", "low"]
+        },
+        "status": {
+          "type": "string",
+          "enum": ["open", "following_up", "waiting_sender", "resolved", "cancelled"]
+        },
+        "reportedDate": {
+          "type": "string",
+          "maxLength": 20
+        },
+        "followUpDate": {
+          "type": "string",
+          "maxLength": 20
+        },
+        "resolvedDate": {
+          "type": "string",
+          "maxLength": 20
+        },
+        "lastContactNote": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "period",
+        "issueType",
+        "invoiceNo",
+        "poGrnRef",
+        "vendorName",
+        "docSender",
+        "missingDocs",
+        "amount",
+        "priority",
+        "status",
+        "reportedDate",
+        "followUpDate",
+        "resolvedDate",
+        "lastContactNote",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
+    "/workspaceAccess/{memberEmail}": {
+      "schema": { "$ref": "#/entities/WorkspaceAccess" },
+      "description": "Per-member-email sharing grant mapping an authorized email to the shared owner UID."
+    },
+    "/docIssues/{issueId}": {
+      "schema": { "$ref": "#/entities/DocIssue" },
+      "description": "Owner-scoped document follow-up issues tracked with document senders and suppliers."
+    },
     "/companies/{companyId}": {
       "schema": { "$ref": "#/entities/Company" },
       "description": "Owner-scoped company profiles for multi-company separation."

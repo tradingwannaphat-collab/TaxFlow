@@ -85,11 +85,21 @@ interface TaxVerificationViewProps {
     >
   ) => Promise<void>;
   onDelete: (id: string) => Promise<void>;
+  onDeleteAll?: () => Promise<void>;
+  onReplaceAll?: (
+    items: Omit<TaxInvoice, 'id' | 'createdAt' | 'updatedAt'>[]
+  ) => Promise<void>;
+  workspaceLabel?: string;
   onResequence?: () => Promise<void>;
   onStartHandoverWithSelected: (invoiceIds: string[]) => void;
   onLoadSample: () => Promise<void>;
   seeding: boolean;
 }
+
+const ATTACHED_DEC_2569_CSV_URL =
+  '/assets/aistudio/___________________________________________8e962b47.csv';
+const ATTACHED_DEC_2569_COUNT = 170;
+const ATTACHED_DEC_2569_BASE = 4234636.15;
 
 type StatusFilter = 'all' | VerifyStatus | 'flagged';
 
@@ -106,6 +116,9 @@ export const TaxVerificationView: React.FC<TaxVerificationViewProps> = ({
   onQuickUpdate,
   onFullUpdate,
   onDelete,
+  onDeleteAll,
+  onReplaceAll,
+  workspaceLabel,
   onResequence,
   onStartHandoverWithSelected,
   onLoadSample,
@@ -147,8 +160,12 @@ export const TaxVerificationView: React.FC<TaxVerificationViewProps> = ({
   const [importPreview, setImportPreview] = useState<ExcelParseResult | null>(null);
   const [importError, setImportError] = useState('');
   const [importing, setImporting] = useState(false);
+  const [importMode, setImportMode] = useState<'merge' | 'replace'>('merge');
   const [applyUpdatesOnImport, setApplyUpdatesOnImport] = useState(true);
   const [previewFilter, setPreviewFilter] = useState<'all' | 'changes'>('all');
+  const [loadingAttachedCsv, setLoadingAttachedCsv] = useState(false);
+  const [showDeleteAllModal, setShowDeleteAllModal] = useState(false);
+  const [deletingAll, setDeletingAll] = useState(false);
 
   const classifiedImport: ClassifiedTaxImportRow[] = useMemo(() => {
     if (!importPreview) return [];
@@ -249,6 +266,29 @@ export const TaxVerificationView: React.FC<TaxVerificationViewProps> = ({
     };
   }, [filtered]);
 
+  const allTotals = useMemo(() => {
+    return {
+      base: roundMoney(invoices.reduce((s, r) => s + r.baseAmount, 0)),
+      vat: roundMoney(invoices.reduce((s, r) => s + r.vatAmount, 0)),
+      total: roundMoney(invoices.reduce((s, r) => s + r.totalAmount, 0)),
+    };
+  }, [invoices]);
+
+  const importPreviewTotals = useMemo(() => {
+    if (!importPreview) return { base: 0, vat: 0, total: 0 };
+    return {
+      base: roundMoney(importPreview.rows.reduce((s, r) => s + r.baseAmount, 0)),
+      vat: roundMoney(importPreview.rows.reduce((s, r) => s + r.vatAmount, 0)),
+      total: roundMoney(importPreview.rows.reduce((s, r) => s + r.totalAmount, 0)),
+    };
+  }, [importPreview]);
+
+  const showAttachedCsvBanner =
+    period === '2569-12' &&
+    Boolean(onReplaceAll) &&
+    (invoices.length !== ATTACHED_DEC_2569_COUNT ||
+      Math.abs(allTotals.base - ATTACHED_DEC_2569_BASE) > 0.01);
+
   const toggleSelect = (id: string) => {
     setSelectedIds((prev) => {
       const next = new Set(prev);
@@ -287,6 +327,7 @@ export const TaxVerificationView: React.FC<TaxVerificationViewProps> = ({
         return;
       }
       setUploadedFileName(file.name);
+      setImportMode('merge');
       setApplyUpdatesOnImport(true);
       setPreviewFilter('all');
       setImportPreview(parsed);
@@ -297,66 +338,113 @@ export const TaxVerificationView: React.FC<TaxVerificationViewProps> = ({
     }
   };
 
+  const handleLoadAttachedCsvForReplace = async () => {
+    setImportError('');
+    setLoadingAttachedCsv(true);
+    try {
+      const res = await fetch(ATTACHED_DEC_2569_CSV_URL);
+      if (!res.ok) {
+        throw new Error('ไม่พบไฟล์ CSV ที่แนบไว้');
+      }
+      const csvText = await res.text();
+      const file = new File([csvText], 'รายงานภาษีซื้อ_ธันวาคม_2569.csv', {
+        type: 'text/csv;charset=utf-8',
+      });
+      const parsed = await parseTaxExcelFile(file, vatRate);
+      if (parsed.rows.length === 0) {
+        throw new Error('ไม่พบรายการใบกำกับภาษีในไฟล์ CSV ที่แนบ');
+      }
+      setUploadedFileName(file.name);
+      setImportMode('replace');
+      setApplyUpdatesOnImport(true);
+      setPreviewFilter('all');
+      setImportPreview(parsed);
+    } catch (err) {
+      setImportError(
+        err instanceof Error ? `ไม่สามารถโหลดไฟล์ที่แนบได้: ${err.message}` : 'ไม่สามารถโหลดไฟล์ที่แนบได้'
+      );
+    } finally {
+      setLoadingAttachedCsv(false);
+    }
+  };
+
+  const buildInvoiceCreateFromParsed = (
+    r: ExcelParseResult['rows'][number],
+    seqFallback: number
+  ): Omit<TaxInvoice, 'id' | 'createdAt' | 'updatedAt'> => ({
+    ownerId,
+    companyId,
+    period,
+    seqNo: r.seqNo > 0 ? r.seqNo : seqFallback,
+    invoiceDate: r.invoiceDate,
+    weekNo: r.weekNo,
+    invoiceNo: r.invoiceNo,
+    vendorName: r.vendorName,
+    vendorTaxId: r.vendorTaxId,
+    branch: r.branch,
+    baseAmount: r.baseAmount,
+    vatAmount: r.vatAmount,
+    totalAmount: r.totalAmount,
+    poGrnRef: r.poGrnRef,
+    hasPhysicalDoc: r.hasPhysicalDoc,
+    hasGrnDoc: r.hasGrnDoc,
+    verifyStatus: (r.auditFlags.some((f) => f.includes('แก้ไข') || f.includes('คลาดเคลื่อน'))
+      ? 'issue'
+      : r.hasPhysicalDoc && r.hasGrnDoc && r.auditFlags.length === 0
+      ? 'verified'
+      : 'pending') as VerifyStatus,
+    auditFlags: r.auditFlags,
+    handoverBatchId: '',
+    billingNoteDate: r.billingNoteDate,
+    remarks: r.remarks,
+  });
+
   const handleConfirmImport = async () => {
     if (!importPreview) return;
     setImporting(true);
     try {
-      const existingSeqMax = invoices.reduce((m, r) => Math.max(m, r.seqNo), 0);
-      let nextSeqCursor = existingSeqMax + 1;
+      if (importMode === 'replace' && onReplaceAll) {
+        const creates = importPreview.rows.map((r, idx) =>
+          buildInvoiceCreateFromParsed(r, idx + 1)
+        );
+        await onReplaceAll(creates);
+      } else {
+        const existingSeqMax = invoices.reduce((m, r) => Math.max(m, r.seqNo), 0);
+        let nextSeqCursor = existingSeqMax + 1;
 
-      const creates: Omit<TaxInvoice, 'id' | 'createdAt' | 'updatedAt'>[] = [];
-      const updates: {
-        id: string;
-        patch: Omit<
-          TaxInvoice,
-          'id' | 'ownerId' | 'period' | 'handoverBatchId' | 'createdAt' | 'updatedAt'
-        >;
-      }[] = [];
-      let skippedCount = 0;
+        const creates: Omit<TaxInvoice, 'id' | 'createdAt' | 'updatedAt'>[] = [];
+        const updates: {
+          id: string;
+          patch: Omit<
+            TaxInvoice,
+            'id' | 'ownerId' | 'period' | 'handoverBatchId' | 'createdAt' | 'updatedAt'
+          >;
+        }[] = [];
+        let skippedCount = 0;
 
-      for (const item of classifiedImport) {
-        if (item.action === 'new') {
-          const r = item.row;
-          creates.push({
-            ownerId,
-            companyId,
-            period,
-            seqNo: r.seqNo > 0 ? r.seqNo : nextSeqCursor++,
-            invoiceDate: r.invoiceDate,
-            weekNo: r.weekNo,
-            invoiceNo: r.invoiceNo,
-            vendorName: r.vendorName,
-            vendorTaxId: r.vendorTaxId,
-            branch: r.branch,
-            baseAmount: r.baseAmount,
-            vatAmount: r.vatAmount,
-            totalAmount: r.totalAmount,
-            poGrnRef: r.poGrnRef,
-            hasPhysicalDoc: r.hasPhysicalDoc,
-            hasGrnDoc: r.hasGrnDoc,
-            verifyStatus: (r.auditFlags.some((f) => f.includes('แก้ไข') || f.includes('คลาดเคลื่อน'))
-              ? 'issue'
-              : r.hasPhysicalDoc && r.hasGrnDoc && r.auditFlags.length === 0
-              ? 'verified'
-              : 'pending') as VerifyStatus,
-            auditFlags: r.auditFlags,
-            handoverBatchId: '',
-            billingNoteDate: r.billingNoteDate,
-            remarks: r.remarks,
-          });
-        } else if (item.action === 'updated' && applyUpdatesOnImport && item.existing && item.merged) {
-          updates.push({
-            id: item.existing.id,
-            patch: item.merged,
-          });
-        } else {
-          skippedCount++;
+        for (const item of classifiedImport) {
+          if (item.action === 'new') {
+            creates.push(buildInvoiceCreateFromParsed(item.row, nextSeqCursor++));
+          } else if (
+            item.action === 'updated' &&
+            applyUpdatesOnImport &&
+            item.existing &&
+            item.merged
+          ) {
+            updates.push({
+              id: item.existing.id,
+              patch: item.merged,
+            });
+          } else {
+            skippedCount++;
+          }
+        }
+
+        if (creates.length > 0 || updates.length > 0) {
+          await onBulkImport(creates, updates, skippedCount);
         }
       }
 
-      if (creates.length > 0 || updates.length > 0) {
-        await onBulkImport(creates, updates, skippedCount);
-      }
       if (importPreview.rawHeaders.length > 0) {
         const layout: SavedExcelLayout = {
           companyId,
@@ -370,8 +458,21 @@ export const TaxVerificationView: React.FC<TaxVerificationViewProps> = ({
       }
       setImportPreview(null);
       setUploadedFileName('');
+      setSelectedIds(new Set());
     } finally {
       setImporting(false);
+    }
+  };
+
+  const handleConfirmDeleteAll = async () => {
+    if (!onDeleteAll) return;
+    setDeletingAll(true);
+    try {
+      await onDeleteAll();
+      setSelectedIds(new Set());
+      setShowDeleteAllModal(false);
+    } finally {
+      setDeletingAll(false);
     }
   };
 
@@ -672,6 +773,16 @@ export const TaxVerificationView: React.FC<TaxVerificationViewProps> = ({
               {resequencing ? 'กำลังเรียง...' : 'เรียงลำดับตามวันที่'}
             </button>
           )}
+          {invoices.length > 0 && onDeleteAll && (
+            <button
+              type="button"
+              onClick={() => setShowDeleteAllModal(true)}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-red-700 bg-white border border-red-200 rounded-lg hover:bg-red-50 transition-colors whitespace-nowrap shrink-0"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              ล้างข้อมูลเดิม
+            </button>
+          )}
           <button
             type="button"
             onClick={openAddModal}
@@ -690,6 +801,34 @@ export const TaxVerificationView: React.FC<TaxVerificationViewProps> = ({
           </button>
         </div>
       </div>
+
+      {showAttachedCsvBanner && (
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-4 py-3.5 bg-white border border-slate-300 rounded-lg">
+          <div className="flex items-start gap-3 min-w-0">
+            <FileSpreadsheet className="w-5 h-5 text-[#1e3a5f] shrink-0 mt-0.5" />
+            <div className="text-xs text-slate-700 leading-relaxed min-w-0">
+              <p className="font-semibold text-slate-900">
+                พบไฟล์รายงานภาษีซื้อ ธ.ค. 2569 ที่แนบไว้ ({ATTACHED_DEC_2569_COUNT} รายการ)
+              </p>
+              <p className="text-slate-500 mt-0.5 tabular-nums">
+                ยอดก่อนภาษี 4,234,636.15 · VAT 296,424.58 · รวมสุทธิ 4,531,060.73 บ.
+                {workspaceLabel ? ` · พื้นที่: ${workspaceLabel}` : ''}
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            disabled={loadingAttachedCsv}
+            onClick={handleLoadAttachedCsvForReplace}
+            className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-[#1e3a5f] rounded-lg hover:bg-[#162d4a] disabled:opacity-50 transition-colors whitespace-nowrap shrink-0"
+          >
+            <Upload className="w-3.5 h-3.5" />
+            {loadingAttachedCsv
+              ? 'กำลังโหลดไฟล์...'
+              : 'ลบของเดิมและแทนที่ด้วยไฟล์นี้'}
+          </button>
+        </div>
+      )}
 
       {importError && (
         <div className="flex items-center justify-between gap-3 px-4 py-3 bg-red-50 border border-red-200 rounded-lg text-sm text-red-800">
@@ -1050,65 +1189,116 @@ export const TaxVerificationView: React.FC<TaxVerificationViewProps> = ({
                 <X className="w-5 h-5" />
               </button>
             </div>
-            <div className="px-6 py-3 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3 text-xs">
-              <div className="flex flex-wrap items-center gap-x-4 gap-y-1 tabular-nums">
-                <span className="font-medium text-emerald-700">
-                  ใหม่ {importCounts.newCount} รายการ
-                </span>
-                <span className="font-medium text-blue-700">
-                  มีอัปเดต {importCounts.updatedCount} รายการ
-                </span>
-                <span className="text-slate-500">
-                  ซ้ำเหมือนเดิม (ข้ามอัตโนมัติ) {importCounts.unchangedCount} รายการ
-                </span>
-              </div>
-              <div className="flex flex-wrap items-center gap-3">
-                {importCounts.updatedCount > 0 && (
-                  <label className="inline-flex items-center gap-1.5 cursor-pointer text-slate-700">
-                    <input
-                      type="checkbox"
-                      checked={applyUpdatesOnImport}
-                      onChange={(e) => setApplyUpdatesOnImport(e.target.checked)}
-                      className="rounded border-slate-300 text-[#1e3a5f]"
-                    />
-                    <span>อัปเดตรายการเดิมที่มีข้อมูลเปลี่ยน</span>
-                  </label>
-                )}
-                {(importCounts.newCount > 0 || importCounts.updatedCount > 0) &&
-                  importCounts.unchangedCount > 0 && (
-                    <div className="inline-flex items-center gap-0.5 p-0.5 bg-slate-200/70 rounded-md">
-                      <button
-                        type="button"
-                        onClick={() => setPreviewFilter('all')}
-                        className={`px-2 py-0.5 rounded text-[11px] font-medium ${
-                          previewFilter === 'all'
-                            ? 'bg-white text-slate-900 shadow-xs'
-                            : 'text-slate-600'
-                        }`}
-                      >
-                        ทั้งหมด
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setPreviewFilter('changes')}
-                        className={`px-2 py-0.5 rounded text-[11px] font-medium ${
-                          previewFilter === 'changes'
-                            ? 'bg-white text-slate-900 shadow-xs'
-                            : 'text-slate-600'
-                        }`}
-                      >
-                        เฉพาะที่มีเพิ่ม/อัปเดต
-                      </button>
-                    </div>
+            <div className="px-6 py-3 bg-slate-50 border-b border-slate-200 space-y-2.5 text-xs">
+              {onReplaceAll && (
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="inline-flex items-center gap-1 p-0.5 bg-slate-200/70 rounded-lg">
+                    <button
+                      type="button"
+                      onClick={() => setImportMode('merge')}
+                      className={`px-3 py-1 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
+                        importMode === 'merge'
+                          ? 'bg-white text-slate-900 shadow-xs'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      เพิ่ม/อัปเดตเฉพาะที่ต่างจากเดิม
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setImportMode('replace')}
+                      className={`px-3 py-1 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
+                        importMode === 'replace'
+                          ? 'bg-red-700 text-white shadow-xs'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      ลบของเดิมทั้งหมดแล้วแทนที่ด้วยไฟล์นี้
+                    </button>
+                  </div>
+                  {workspaceLabel && (
+                    <span className="text-[11px] text-slate-500">
+                      พื้นที่: <strong className="text-slate-700">{workspaceLabel}</strong>
+                    </span>
                   )}
-              </div>
+                </div>
+              )}
+
+              {importMode === 'replace' ? (
+                <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 bg-red-50 border border-red-200 rounded-lg text-red-800 tabular-nums">
+                  <span>
+                    จะลบรายการเดิม <strong>{invoices.length}</strong> รายการ (
+                    {formatMoney(allTotals.total)} บ.) และบันทึกใหม่{' '}
+                    <strong>{importPreview.rows.length}</strong> รายการแทนที่ทั้งหมด
+                  </span>
+                  <span className="font-mono font-semibold">
+                    ก่อนภาษี {formatMoney(importPreviewTotals.base)} · VAT{' '}
+                    {formatMoney(importPreviewTotals.vat)} · รวม{' '}
+                    {formatMoney(importPreviewTotals.total)}
+                  </span>
+                </div>
+              ) : (
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex flex-wrap items-center gap-x-4 gap-y-1 tabular-nums">
+                    <span className="font-medium text-emerald-700">
+                      ใหม่ {importCounts.newCount} รายการ
+                    </span>
+                    <span className="font-medium text-blue-700">
+                      มีอัปเดต {importCounts.updatedCount} รายการ
+                    </span>
+                    <span className="text-slate-500">
+                      ซ้ำเหมือนเดิม (ข้ามอัตโนมัติ) {importCounts.unchangedCount} รายการ
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-3">
+                    {importCounts.updatedCount > 0 && (
+                      <label className="inline-flex items-center gap-1.5 cursor-pointer text-slate-700">
+                        <input
+                          type="checkbox"
+                          checked={applyUpdatesOnImport}
+                          onChange={(e) => setApplyUpdatesOnImport(e.target.checked)}
+                          className="rounded border-slate-300 text-[#1e3a5f]"
+                        />
+                        <span>อัปเดตรายการเดิมที่มีข้อมูลเปลี่ยน</span>
+                      </label>
+                    )}
+                    {(importCounts.newCount > 0 || importCounts.updatedCount > 0) &&
+                      importCounts.unchangedCount > 0 && (
+                        <div className="inline-flex items-center gap-0.5 p-0.5 bg-slate-200/70 rounded-md">
+                          <button
+                            type="button"
+                            onClick={() => setPreviewFilter('all')}
+                            className={`px-2 py-0.5 rounded text-[11px] font-medium ${
+                              previewFilter === 'all'
+                                ? 'bg-white text-slate-900 shadow-xs'
+                                : 'text-slate-600'
+                            }`}
+                          >
+                            ทั้งหมด
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setPreviewFilter('changes')}
+                            className={`px-2 py-0.5 rounded text-[11px] font-medium ${
+                              previewFilter === 'changes'
+                                ? 'bg-white text-slate-900 shadow-xs'
+                                : 'text-slate-600'
+                            }`}
+                          >
+                            เฉพาะที่มีเพิ่ม/อัปเดต
+                          </button>
+                        </div>
+                      )}
+                  </div>
+                </div>
+              )}
             </div>
             <div className="flex-1 overflow-auto p-4">
               {(() => {
                 const visibleRows =
-                  previewFilter === 'changes'
-                    ? classifiedImport.filter((c) => c.action !== 'unchanged')
-                    : classifiedImport;
+                  importMode === 'replace' || previewFilter === 'all'
+                    ? classifiedImport
+                    : classifiedImport.filter((c) => c.action !== 'unchanged');
                 return (
                   <>
                     <table className="w-full text-xs text-left border-collapse">
@@ -1128,25 +1318,32 @@ export const TaxVerificationView: React.FC<TaxVerificationViewProps> = ({
                         {visibleRows.slice(0, 80).map((item, i) => {
                           const r = item.row;
                           const muted =
-                            item.action === 'unchanged' ||
-                            (item.action === 'updated' && !applyUpdatesOnImport);
+                            importMode === 'merge' &&
+                            (item.action === 'unchanged' ||
+                              (item.action === 'updated' && !applyUpdatesOnImport));
                           return (
                             <tr key={i} className={muted ? 'opacity-50 bg-slate-50/40' : ''}>
                               <td className="py-2 px-2 whitespace-nowrap font-medium">
-                                {item.action === 'new' && (
-                                  <span className="text-emerald-700">เพิ่มใหม่</span>
-                                )}
-                                {item.action === 'updated' && (
-                                  <span
-                                    className={
-                                      applyUpdatesOnImport ? 'text-blue-700' : 'text-slate-500'
-                                    }
-                                  >
-                                    {applyUpdatesOnImport ? 'อัปเดตเดิม' : 'ข้ามอัปเดต'}
-                                  </span>
-                                )}
-                                {item.action === 'unchanged' && (
-                                  <span className="text-slate-500">ซ้ำ (ข้าม)</span>
+                                {importMode === 'replace' ? (
+                                  <span className="text-emerald-700">นำเข้าใหม่</span>
+                                ) : (
+                                  <>
+                                    {item.action === 'new' && (
+                                      <span className="text-emerald-700">เพิ่มใหม่</span>
+                                    )}
+                                    {item.action === 'updated' && (
+                                      <span
+                                        className={
+                                          applyUpdatesOnImport ? 'text-blue-700' : 'text-slate-500'
+                                        }
+                                      >
+                                        {applyUpdatesOnImport ? 'อัปเดตเดิม' : 'ข้ามอัปเดต'}
+                                      </span>
+                                    )}
+                                    {item.action === 'unchanged' && (
+                                      <span className="text-slate-500">ซ้ำ (ข้าม)</span>
+                                    )}
+                                  </>
                                 )}
                               </td>
                               <td className="py-2 px-2 font-mono whitespace-nowrap">
@@ -1166,11 +1363,11 @@ export const TaxVerificationView: React.FC<TaxVerificationViewProps> = ({
                                 {formatMoney(r.totalAmount)}
                               </td>
                               <td className="py-2 px-2">
-                                {item.action === 'updated' ? (
+                                {importMode === 'merge' && item.action === 'updated' ? (
                                   <span className="text-blue-700">
                                     เปลี่ยน: {item.changedFields.join(', ')}
                                   </span>
-                                ) : item.action === 'unchanged' ? (
+                                ) : importMode === 'merge' && item.action === 'unchanged' ? (
                                   <span className="text-slate-500">
                                     {item.changedFields.length > 0
                                       ? item.changedFields.join(', ')
@@ -1203,9 +1400,16 @@ export const TaxVerificationView: React.FC<TaxVerificationViewProps> = ({
             </div>
             <div className="px-6 py-4 border-t border-slate-200 flex flex-wrap items-center justify-between gap-3">
               <div className="text-xs text-slate-600 tabular-nums">
-                {importCounts.newCount +
-                  (applyUpdatesOnImport ? importCounts.updatedCount : 0) ===
-                0 ? (
+                {importMode === 'replace' ? (
+                  <span>
+                    โหมดแทนที่ทั้งหมด: ลบเดิม{' '}
+                    <strong className="text-red-700">{invoices.length}</strong> รายการ · นำเข้าใหม่{' '}
+                    <strong className="text-emerald-700">{importPreview.rows.length}</strong>{' '}
+                    รายการ (เรียงตามวันที่อัตโนมัติ)
+                  </span>
+                ) : importCounts.newCount +
+                    (applyUpdatesOnImport ? importCounts.updatedCount : 0) ===
+                  0 ? (
                   <span className="text-slate-500">
                     ข้อมูลในไฟล์ตรงกับในระบบทั้งหมด ไม่มีรายการที่ต้องเพิ่มหรืออัปเดต
                   </span>
@@ -1246,15 +1450,24 @@ export const TaxVerificationView: React.FC<TaxVerificationViewProps> = ({
                   type="button"
                   disabled={
                     importing ||
-                    importCounts.newCount +
-                      (applyUpdatesOnImport ? importCounts.updatedCount : 0) ===
-                      0
+                    (importMode === 'merge' &&
+                      importCounts.newCount +
+                        (applyUpdatesOnImport ? importCounts.updatedCount : 0) ===
+                        0)
                   }
                   onClick={handleConfirmImport}
-                  className="px-4 py-2 text-xs font-medium text-white bg-[#1e3a5f] rounded-lg hover:bg-[#162d4a] disabled:opacity-50"
+                  className={`px-4 py-2 text-xs font-medium text-white rounded-lg disabled:opacity-50 ${
+                    importMode === 'replace'
+                      ? 'bg-red-700 hover:bg-red-800'
+                      : 'bg-[#1e3a5f] hover:bg-[#162d4a]'
+                  }`}
                 >
                   {importing
-                    ? 'กำลังนำเข้าข้อมูล...'
+                    ? importMode === 'replace'
+                      ? 'กำลังลบและนำเข้าข้อมูล...'
+                      : 'กำลังนำเข้าข้อมูล...'
+                    : importMode === 'replace'
+                    ? `ลบของเดิมและนำเข้า ${importPreview.rows.length} รายการ`
                     : (() => {
                         const up = applyUpdatesOnImport ? importCounts.updatedCount : 0;
                         if (importCounts.newCount === 0 && up === 0) {
@@ -1266,6 +1479,64 @@ export const TaxVerificationView: React.FC<TaxVerificationViewProps> = ({
                       })()}
                 </button>
               </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Delete All Invoices Confirmation Modal */}
+      {showDeleteAllModal && onDeleteAll && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
+          <div className="bg-white border border-slate-200 rounded-xl w-full max-w-md">
+            <div className="flex items-center justify-between px-5 py-4 border-b border-slate-200">
+              <h2 className="text-base font-semibold text-slate-900">
+                ยืนยันล้างข้อมูลภาษีซื้อทั้งหมด
+              </h2>
+              <button
+                type="button"
+                disabled={deletingAll}
+                onClick={() => setShowDeleteAllModal(false)}
+                className="p-1 text-slate-400 hover:text-slate-700"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <div className="p-5 space-y-2.5 text-sm text-slate-700">
+              <p>
+                ต้องการลบรายการใบกำกับภาษีซื้อทั้งหมด{' '}
+                <strong className="font-mono text-red-700">{invoices.length}</strong> รายการ
+                ประจำงวด <strong>{formatPeriodLabel(period)}</strong> หรือไม่?
+              </p>
+              <p className="text-xs text-slate-600 tabular-nums">
+                ยอดรวมที่จะถูกลบ: ก่อนภาษี {formatMoney(allTotals.base)} · VAT{' '}
+                {formatMoney(allTotals.vat)} · รวมสุทธิ {formatMoney(allTotals.total)} บ.
+              </p>
+              {workspaceLabel && (
+                <p className="text-xs text-slate-500">
+                  พื้นที่ข้อมูล: <strong className="text-slate-700">{workspaceLabel}</strong>
+                </p>
+              )}
+              <p className="text-xs text-red-700">
+                การดำเนินการนี้ไม่สามารถย้อนกลับได้ กรุณาส่งออก Excel สำรองข้อมูลก่อนหากจำเป็น
+              </p>
+            </div>
+            <div className="px-5 py-3 border-t border-slate-200 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                disabled={deletingAll}
+                onClick={() => setShowDeleteAllModal(false)}
+                className="px-4 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 disabled:opacity-50"
+              >
+                ยกเลิก
+              </button>
+              <button
+                type="button"
+                disabled={deletingAll}
+                onClick={handleConfirmDeleteAll}
+                className="px-4 py-2 text-xs font-medium text-white bg-red-700 rounded-lg hover:bg-red-800 disabled:opacity-50"
+              >
+                {deletingAll ? 'กำลังลบข้อมูล...' : `ยืนยันลบ ${invoices.length} รายการ`}
+              </button>
             </div>
           </div>
         </div>

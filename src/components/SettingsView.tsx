@@ -1,14 +1,22 @@
 import React, { useEffect, useState } from 'react';
-import { Building2, Check, FileText, Pencil, Plus, Save, Trash2, X } from 'lucide-react';
+import { Building2, Check, FileText, Pencil, Plus, Save, Trash2, Users, X } from 'lucide-react';
 import type { Company, CompanySettings } from '../types/tax';
 import { DEFAULT_COMPANY_ID } from '../types/tax';
 import { MONTH_OPTIONS, splitPeriod } from '../lib/audit';
+
+interface SharingControlProps {
+  mode: 'owner' | 'member';
+  targetEmail: string;
+  active: boolean;
+  onToggle?: (nextActive: boolean) => Promise<void>;
+}
 
 interface SettingsViewProps {
   settings: CompanySettings;
   companies: Company[];
   activeCompanyId: string;
   availableYears: number[];
+  sharing?: SharingControlProps | null;
   onAddYear: (year: number) => void;
   onSelectCompany: (companyId: string) => void;
   onCreateCompany: (
@@ -29,6 +37,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   companies,
   activeCompanyId,
   availableYears,
+  sharing,
   onAddYear,
   onSelectCompany,
   onCreateCompany,
@@ -36,6 +45,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onDeleteCompany,
   onSave,
 }) => {
+  const [togglingShare, setTogglingShare] = useState(false);
   const [form, setForm] = useState({
     companyName: settings.companyName,
     taxId: settings.taxId,
@@ -433,6 +443,55 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </button>
         </div>
       </form>
+
+      {sharing && (
+        <div className="bg-white border border-slate-200 rounded-lg p-6 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+          <div className="flex items-start gap-3">
+            <Users className="w-4 h-4 text-[#1e3a5f] shrink-0 mt-1" />
+            <div className="text-xs leading-relaxed">
+              <h2 className="text-sm font-semibold text-slate-900">การแชร์ข้อมูลข้ามบัญชี</h2>
+              {sharing.mode === 'owner' ? (
+                <p className="text-slate-600 mt-0.5">
+                  {sharing.active
+                    ? `กำลังแชร์ข้อมูลทั้งหมด (ดูและแก้ไขร่วมกันได้) ให้กับ ${sharing.targetEmail}`
+                    : `หยุดแชร์ข้อมูลให้กับ ${sharing.targetEmail} ชั่วคราว`}
+                </p>
+              ) : (
+                <p className="text-slate-600 mt-0.5">
+                  {sharing.active
+                    ? `กำลังดูและจัดการข้อมูลที่แชร์มาจาก ${sharing.targetEmail}`
+                    : `รอ ${sharing.targetEmail} เข้าสู่ระบบ 1 ครั้งเพื่อเชื่อมข้อมูลที่แชร์`}
+                </p>
+              )}
+            </div>
+          </div>
+          {sharing.mode === 'owner' && sharing.onToggle && (
+            <button
+              type="button"
+              disabled={togglingShare}
+              onClick={async () => {
+                setTogglingShare(true);
+                try {
+                  await sharing.onToggle?.(!sharing.active);
+                } finally {
+                  setTogglingShare(false);
+                }
+              }}
+              className={`px-3.5 py-2 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 disabled:opacity-50 ${
+                sharing.active
+                  ? 'bg-white text-red-700 border-red-200 hover:bg-red-50'
+                  : 'bg-[#1e3a5f] text-white border-[#1e3a5f] hover:bg-[#162d4a]'
+              }`}
+            >
+              {togglingShare
+                ? 'กำลังอัปเดต...'
+                : sharing.active
+                ? 'หยุดแชร์ชั่วคราว'
+                : 'เปิดแชร์ข้อมูลอีกครั้ง'}
+            </button>
+          )}
+        </div>
+      )}
 
       {/* Embedded reference PDF uploaded by the user */}
       <div className="bg-white border border-slate-200 rounded-lg p-6 space-y-3">

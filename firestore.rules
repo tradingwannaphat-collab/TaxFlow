@@ -33,6 +33,35 @@ service cloud.firestore {
         && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
+    function isValidEmail(email) {
+      return email is string
+        && email.size() >= 3
+        && email.size() <= 200
+        && email.matches('^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$');
+    }
+
+    function isSharedEditorOf(ownerUid) {
+      return isVerifiedUser()
+        && request.auth.token.email is string
+        && exists(/databases/$(database)/documents/workspaceAccess/$(request.auth.token.email.lower()))
+        && get(/databases/$(database)/documents/workspaceAccess/$(request.auth.token.email.lower())).data.ownerId == ownerUid
+        && get(/databases/$(database)/documents/workspaceAccess/$(request.auth.token.email.lower())).data.role == 'editor';
+    }
+
+    function canReadWorkspace(ownerUid) {
+      return isSignedIn() && (
+        ownerUid == request.auth.uid
+        || isSharedEditorOf(ownerUid)
+      );
+    }
+
+    function canWriteWorkspace(ownerUid) {
+      return isVerifiedUser() && (
+        ownerUid == request.auth.uid
+        || isSharedEditorOf(ownerUid)
+      );
+    }
+
     function isValidPeriod(period) {
       return period is string
         && period.size() == 7
@@ -63,9 +92,37 @@ service cloud.firestore {
         && (flags.size() == 0 || (flags[0] is string && flags[0].size() <= 120));
     }
 
+    function isValidOptionalCompanyId(data) {
+      return !('companyId' in data) || isValidId(data.companyId);
+    }
+
     // ------------------------------------------------------------------
-    // Entity Validation Blueprints (no existing()/diff() inside helpers)
+    // Entity Validation Blueprints (static only — no existing()/diff()/get())
     // ------------------------------------------------------------------
+    function isValidWorkspaceAccess(data, memberEmail) {
+      return data.keys().hasAll([
+          'memberEmail',
+          'ownerId',
+          'ownerEmail',
+          'role',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'memberEmail',
+          'ownerId',
+          'ownerEmail',
+          'role',
+          'updatedAt'
+        ])
+        && isValidEmail(memberEmail)
+        && data.memberEmail == memberEmail
+        && isValidId(data.ownerId)
+        && isValidEmail(data.ownerEmail)
+        && data.role == 'editor'
+        && data.updatedAt is timestamp
+        && data.updatedAt == request.time;
+    }
+
     function isValidCompanySettings(data) {
       return data.keys().hasAll([
           'ownerId',
@@ -90,7 +147,6 @@ service cloud.firestore {
           'updatedAt'
         ])
         && isValidId(data.ownerId)
-        && data.ownerId == request.auth.uid
         && isBoundedString(data.companyName, 1, 200)
         && data.taxId is string
         && data.taxId.size() <= 20
@@ -104,10 +160,6 @@ service cloud.firestore {
         && isBoundedString(data.accountingLead, 0, 120)
         && data.updatedAt is timestamp
         && data.updatedAt == request.time;
-    }
-
-    function isValidOptionalCompanyId(data) {
-      return !('companyId' in data) || isValidId(data.companyId);
     }
 
     function isValidCompany(data) {
@@ -134,7 +186,6 @@ service cloud.firestore {
           'updatedAt'
         ])
         && isValidId(data.ownerId)
-        && data.ownerId == request.auth.uid
         && isBoundedString(data.name, 1, 200)
         && data.taxId is string
         && data.taxId.size() <= 20
@@ -201,7 +252,6 @@ service cloud.firestore {
           'updatedAt'
         ])
         && isValidId(data.ownerId)
-        && data.ownerId == request.auth.uid
         && isValidOptionalCompanyId(data)
         && isValidPeriod(data.period)
         && (data.seqNo is int || data.seqNo is float)
@@ -274,7 +324,6 @@ service cloud.firestore {
           'updatedAt'
         ])
         && isValidId(data.ownerId)
-        && data.ownerId == request.auth.uid
         && isValidOptionalCompanyId(data)
         && isBoundedString(data.batchNo, 1, 60)
         && isValidPeriod(data.period)
@@ -336,7 +385,6 @@ service cloud.firestore {
           'updatedAt'
         ])
         && isValidId(data.ownerId)
-        && data.ownerId == request.auth.uid
         && isValidOptionalCompanyId(data)
         && isValidPeriod(data.period)
         && isBoundedString(data.vendorName, 1, 200)
@@ -396,7 +444,6 @@ service cloud.firestore {
           'updatedAt'
         ])
         && isValidId(data.ownerId)
-        && data.ownerId == request.auth.uid
         && isValidOptionalCompanyId(data)
         && isValidPeriod(data.period)
         && isBoundedString(data.vendorName, 1, 200)
@@ -416,26 +463,150 @@ service cloud.firestore {
         && data.updatedAt == request.time;
     }
 
+    function isValidMissingDocs(docs) {
+      return docs is list
+        && docs.size() <= 10
+        && (docs.size() == 0 || (docs[0] is string && docs[0].size() <= 60));
+    }
+
+    function isValidDocIssue(data) {
+      return data.keys().hasAll([
+          'ownerId',
+          'period',
+          'issueType',
+          'invoiceNo',
+          'poGrnRef',
+          'vendorName',
+          'docSender',
+          'missingDocs',
+          'amount',
+          'priority',
+          'status',
+          'reportedDate',
+          'followUpDate',
+          'resolvedDate',
+          'lastContactNote',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId',
+          'period',
+          'issueType',
+          'invoiceNo',
+          'poGrnRef',
+          'vendorName',
+          'docSender',
+          'missingDocs',
+          'amount',
+          'priority',
+          'status',
+          'reportedDate',
+          'followUpDate',
+          'resolvedDate',
+          'lastContactNote',
+          'companyId',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.ownerId)
+        && isValidOptionalCompanyId(data)
+        && isValidPeriod(data.period)
+        && data.issueType in [
+          'grn_no_original',
+          'grn_incomplete_docs',
+          'grn_system_not_updated',
+          'grn_wrong_data',
+          'no_grn_has_docs',
+          'wrong_tax_invoice_info',
+          'vat_or_amount_mismatch',
+          'duplicate_invoice',
+          'missing_credit_note',
+          'late_or_crossed_period',
+          'missing_signature_stamp',
+          'other'
+        ]
+        && isBoundedString(data.invoiceNo, 0, 80)
+        && isBoundedString(data.poGrnRef, 0, 200)
+        && isBoundedString(data.vendorName, 1, 200)
+        && isBoundedString(data.docSender, 0, 120)
+        && isValidMissingDocs(data.missingDocs)
+        && isValidAmount(data.amount)
+        && data.priority in ['high', 'medium', 'low']
+        && data.status in ['open', 'following_up', 'waiting_sender', 'resolved', 'cancelled']
+        && isBoundedString(data.reportedDate, 0, 20)
+        && isBoundedString(data.followUpDate, 0, 20)
+        && isBoundedString(data.resolvedDate, 0, 20)
+        && isBoundedString(data.lastContactNote, 0, 1000)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp
+        && data.updatedAt == request.time;
+    }
+
+    // ------------------------------------------------------------------
+    // Collection: workspaceAccess (explicit owner -> memberEmail grant)
+    // ------------------------------------------------------------------
+    match /workspaceAccess/{memberEmail} {
+      allow get: if isVerifiedUser()
+        && isValidEmail(memberEmail)
+        && request.auth.token.email is string
+        && (
+          request.auth.token.email.lower() == memberEmail
+          || (resource != null && existing().ownerId == request.auth.uid)
+          || (memberEmail == 'tradingwannaphat@gmail.com'
+              && request.auth.token.email.lower() == 'knichari3@gmail.com')
+        );
+
+      allow list: if false;
+
+      allow create: if isVerifiedUser()
+        && isValidEmail(memberEmail)
+        && request.auth.token.email is string
+        && isValidWorkspaceAccess(incoming(), memberEmail)
+        && incoming().ownerId == request.auth.uid
+        && incoming().ownerEmail == request.auth.token.email.lower()
+        && memberEmail == 'tradingwannaphat@gmail.com'
+        && request.auth.token.email.lower() == 'knichari3@gmail.com';
+
+      allow update: if isVerifiedUser()
+        && isValidEmail(memberEmail)
+        && request.auth.token.email is string
+        && isValidWorkspaceAccess(incoming(), memberEmail)
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().ownerEmail == existing().ownerEmail
+        && incoming().memberEmail == existing().memberEmail
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'role',
+          'updatedAt'
+        ]);
+
+      allow delete: if isVerifiedUser()
+        && isValidEmail(memberEmail)
+        && existing().ownerId == request.auth.uid;
+    }
+
     // ------------------------------------------------------------------
     // Collection: companies
     // ------------------------------------------------------------------
     match /companies/{companyId} {
       allow get: if isSignedIn()
         && isValidId(companyId)
-        && existing().ownerId == request.auth.uid;
+        && canReadWorkspace(existing().ownerId);
 
       allow list: if isSignedIn()
-        && existing().ownerId == request.auth.uid;
+        && canReadWorkspace(existing().ownerId);
 
       allow create: if isVerifiedUser()
         && isValidId(companyId)
         && isValidCompany(incoming())
-        && incoming().createdAt == request.time;
+        && incoming().createdAt == request.time
+        && canWriteWorkspace(incoming().ownerId);
 
       allow update: if isVerifiedUser()
         && isValidId(companyId)
         && isValidCompany(incoming())
-        && existing().ownerId == request.auth.uid
+        && canWriteWorkspace(existing().ownerId)
         && incoming().ownerId == existing().ownerId
         && incoming().createdAt == existing().createdAt
         && incoming().diff(existing()).affectedKeys().hasOnly([
@@ -450,23 +621,26 @@ service cloud.firestore {
 
       allow delete: if isVerifiedUser()
         && isValidId(companyId)
-        && existing().ownerId == request.auth.uid;
+        && canWriteWorkspace(existing().ownerId);
     }
 
     // ------------------------------------------------------------------
     // Collection: companySettings
     // ------------------------------------------------------------------
     match /companySettings/{userId} {
-      allow get: if isSignedIn() && isValidId(userId) && userId == request.auth.uid;
+      allow get: if isSignedIn()
+        && isValidId(userId)
+        && canReadWorkspace(userId);
       allow list: if false;
       allow create: if isVerifiedUser()
         && isValidId(userId)
-        && userId == request.auth.uid
-        && isValidCompanySettings(incoming());
+        && isValidCompanySettings(incoming())
+        && incoming().ownerId == userId
+        && canWriteWorkspace(userId);
       allow update: if isVerifiedUser()
         && isValidId(userId)
-        && userId == request.auth.uid
         && isValidCompanySettings(incoming())
+        && canWriteWorkspace(userId)
         && incoming().ownerId == existing().ownerId
         && incoming().diff(existing()).affectedKeys().hasOnly([
           'companyName',
@@ -487,20 +661,21 @@ service cloud.firestore {
     match /taxInvoices/{invoiceId} {
       allow get: if isSignedIn()
         && isValidId(invoiceId)
-        && existing().ownerId == request.auth.uid;
+        && canReadWorkspace(existing().ownerId);
 
       allow list: if isSignedIn()
-        && existing().ownerId == request.auth.uid;
+        && canReadWorkspace(existing().ownerId);
 
       allow create: if isVerifiedUser()
         && isValidId(invoiceId)
         && isValidTaxInvoice(incoming())
-        && incoming().createdAt == request.time;
+        && incoming().createdAt == request.time
+        && canWriteWorkspace(incoming().ownerId);
 
       allow update: if isVerifiedUser()
         && isValidId(invoiceId)
         && isValidTaxInvoice(incoming())
-        && existing().ownerId == request.auth.uid
+        && canWriteWorkspace(existing().ownerId)
         && incoming().ownerId == existing().ownerId
         && incoming().createdAt == existing().createdAt
         && (
@@ -517,7 +692,7 @@ service cloud.firestore {
             'updatedAt'
           ])
           ||
-          // Action 2: Full Invoice Correction
+          // Action 2: Full Invoice Correction / Auto-Resequence
           incoming().diff(existing()).affectedKeys().hasOnly([
             'seqNo',
             'invoiceDate',
@@ -549,7 +724,7 @@ service cloud.firestore {
 
       allow delete: if isVerifiedUser()
         && isValidId(invoiceId)
-        && existing().ownerId == request.auth.uid;
+        && canWriteWorkspace(existing().ownerId);
     }
 
     // ------------------------------------------------------------------
@@ -558,21 +733,22 @@ service cloud.firestore {
     match /handoverBatches/{batchId} {
       allow get: if isSignedIn()
         && isValidId(batchId)
-        && existing().ownerId == request.auth.uid;
+        && canReadWorkspace(existing().ownerId);
 
       allow list: if isSignedIn()
-        && existing().ownerId == request.auth.uid;
+        && canReadWorkspace(existing().ownerId);
 
       allow create: if isVerifiedUser()
         && isValidId(batchId)
         && isValidHandoverBatch(incoming())
         && incoming().createdAt == request.time
-        && incoming().status in ['draft', 'submitted'];
+        && incoming().status in ['draft', 'submitted']
+        && canWriteWorkspace(incoming().ownerId);
 
       allow update: if isVerifiedUser()
         && isValidId(batchId)
         && isValidHandoverBatch(incoming())
-        && existing().ownerId == request.auth.uid
+        && canWriteWorkspace(existing().ownerId)
         && incoming().ownerId == existing().ownerId
         && incoming().createdAt == existing().createdAt
         && existing().status != 'acknowledged'
@@ -604,7 +780,7 @@ service cloud.firestore {
 
       allow delete: if isVerifiedUser()
         && isValidId(batchId)
-        && existing().ownerId == request.auth.uid
+        && canWriteWorkspace(existing().ownerId)
         && existing().status != 'acknowledged';
     }
 
@@ -614,20 +790,21 @@ service cloud.firestore {
     match /billingTrackers/{trackerId} {
       allow get: if isSignedIn()
         && isValidId(trackerId)
-        && existing().ownerId == request.auth.uid;
+        && canReadWorkspace(existing().ownerId);
 
       allow list: if isSignedIn()
-        && existing().ownerId == request.auth.uid;
+        && canReadWorkspace(existing().ownerId);
 
       allow create: if isVerifiedUser()
         && isValidId(trackerId)
         && isValidBillingTracker(incoming())
-        && incoming().createdAt == request.time;
+        && incoming().createdAt == request.time
+        && canWriteWorkspace(incoming().ownerId);
 
       allow update: if isVerifiedUser()
         && isValidId(trackerId)
         && isValidBillingTracker(incoming())
-        && existing().ownerId == request.auth.uid
+        && canWriteWorkspace(existing().ownerId)
         && incoming().ownerId == existing().ownerId
         && incoming().createdAt == existing().createdAt
         && (
@@ -660,7 +837,7 @@ service cloud.firestore {
 
       allow delete: if isVerifiedUser()
         && isValidId(trackerId)
-        && existing().ownerId == request.auth.uid;
+        && canWriteWorkspace(existing().ownerId);
     }
 
     // ------------------------------------------------------------------
@@ -669,20 +846,21 @@ service cloud.firestore {
     match /supplierPayments/{paymentId} {
       allow get: if isSignedIn()
         && isValidId(paymentId)
-        && existing().ownerId == request.auth.uid;
+        && canReadWorkspace(existing().ownerId);
 
       allow list: if isSignedIn()
-        && existing().ownerId == request.auth.uid;
+        && canReadWorkspace(existing().ownerId);
 
       allow create: if isVerifiedUser()
         && isValidId(paymentId)
         && isValidSupplierPayment(incoming())
-        && incoming().createdAt == request.time;
+        && incoming().createdAt == request.time
+        && canWriteWorkspace(incoming().ownerId);
 
       allow update: if isVerifiedUser()
         && isValidId(paymentId)
         && isValidSupplierPayment(incoming())
-        && existing().ownerId == request.auth.uid
+        && canWriteWorkspace(existing().ownerId)
         && incoming().ownerId == existing().ownerId
         && incoming().createdAt == existing().createdAt
         && (
@@ -718,7 +896,66 @@ service cloud.firestore {
 
       allow delete: if isVerifiedUser()
         && isValidId(paymentId)
-        && existing().ownerId == request.auth.uid;
+        && canWriteWorkspace(existing().ownerId);
+    }
+
+    // ------------------------------------------------------------------
+    // Collection: docIssues
+    // ------------------------------------------------------------------
+    match /docIssues/{issueId} {
+      allow get: if isSignedIn()
+        && isValidId(issueId)
+        && canReadWorkspace(existing().ownerId);
+
+      allow list: if isSignedIn()
+        && canReadWorkspace(existing().ownerId);
+
+      allow create: if isVerifiedUser()
+        && isValidId(issueId)
+        && isValidDocIssue(incoming())
+        && incoming().createdAt == request.time
+        && canWriteWorkspace(incoming().ownerId);
+
+      allow update: if isVerifiedUser()
+        && isValidId(issueId)
+        && isValidDocIssue(incoming())
+        && canWriteWorkspace(existing().ownerId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && (
+          // Action 1: Log follow-up progress / status change
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'status',
+            'followUpDate',
+            'resolvedDate',
+            'lastContactNote',
+            'missingDocs',
+            'priority',
+            'updatedAt'
+          ])
+          ||
+          // Action 2: Full issue correction
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'issueType',
+            'invoiceNo',
+            'poGrnRef',
+            'vendorName',
+            'docSender',
+            'missingDocs',
+            'amount',
+            'priority',
+            'status',
+            'reportedDate',
+            'followUpDate',
+            'resolvedDate',
+            'lastContactNote',
+            'updatedAt'
+          ])
+        );
+
+      allow delete: if isVerifiedUser()
+        && isValidId(issueId)
+        && canWriteWorkspace(existing().ownerId);
     }
   }
 }

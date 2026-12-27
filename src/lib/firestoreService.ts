@@ -19,6 +19,7 @@ import type {
   BillingTracker,
   Company,
   CompanySettings,
+  DocIssue,
   HandoverBatch,
   SupplierPayment,
   TaxInvoice,
@@ -461,6 +462,49 @@ export async function deleteInvoice(id: string): Promise<void> {
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }
+}
+
+export async function deleteCompanyPeriodInvoices(
+  uid: string,
+  period: string,
+  companyId: string
+): Promise<number> {
+  const targetCompanyId = safeCompanyId(companyId);
+  const allInPeriod = await fetchInvoices(uid, period);
+  const targets = allInPeriod.filter(
+    (inv) => (inv.companyId || DEFAULT_COMPANY_ID) === targetCompanyId
+  );
+  if (targets.length === 0) return 0;
+  try {
+    for (let i = 0; i < targets.length; i += BATCH_CHUNK) {
+      const slice = targets.slice(i, i + BATCH_CHUNK);
+      const batch = writeBatch(db);
+      for (const inv of slice) {
+        batch.delete(doc(db, 'taxInvoices', inv.id));
+      }
+      await batch.commit();
+    }
+    return targets.length;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, 'taxInvoices');
+  }
+}
+
+export async function replaceCompanyPeriodInvoices(
+  uid: string,
+  period: string,
+  companyId: string,
+  items: Omit<TaxInvoice, 'id' | 'createdAt' | 'updatedAt'>[]
+): Promise<{ deleted: number; created: number }> {
+  const deleted = await deleteCompanyPeriodInvoices(uid, period, companyId);
+  const sorted = [...items]
+    .sort(compareInvoicesByDate)
+    .map((item, idx) => ({
+      ...item,
+      seqNo: idx + 1,
+    }));
+  const created = await bulkCreateInvoices(sorted);
+  return { deleted, created };
 }
 
 export async function resequenceCompanyPeriodInvoices(
@@ -1193,3 +1237,286 @@ export async function migrateLocalDataToCloud(uid: string): Promise<number> {
     handleFirestoreError(error, OperationType.WRITE, 'migration');
   }
 }
+
+// ------------------------------------------------------------------
+// Cross-Account Workspace Sharing (knichari3@gmail.com -> tradingwannaphat@gmail.com)
+// ------------------------------------------------------------------
+export const SHARE_OWNER_EMAIL = 'knichari3@gmail.com';
+export const SHARE_MEMBER_EMAIL = 'tradingwannaphat@gmail.com';
+
+export interface WorkspaceAccessGrant {
+  memberEmail: string;
+  ownerId: string;
+  ownerEmail: string;
+  role: 'editor';
+  updatedAt?: unknown;
+}
+
+export function subscribeSharedWorkspaceAccess(
+  memberEmail: string,
+  onData: (grant: WorkspaceAccessGrant | null) => void
+): () => void {
+  const email = memberEmail.trim().toLowerCase();
+  const path = `workspaceAccess/${email}`;
+  return onSnapshot(
+    doc(db, 'workspaceAccess', email),
+    (snap) => {
+      if (!snap.exists()) {
+        onData(null);
+        return;
+      }
+      onData(snap.data() as WorkspaceAccessGrant);
+    },
+    (error) => {
+      console.error('Shared workspace listener error:', path, error);
+      onData(null);
+    }
+  );
+}
+
+export async function fetchOwnerShareStatus(
+  memberEmail: string
+): Promise<WorkspaceAccessGrant | null> {
+  const email = memberEmail.trim().toLowerCase();
+  const path = `workspaceAccess/${email}`;
+  try {
+    const snap = await getDoc(doc(db, 'workspaceAccess', email));
+    if (!snap.exists()) return null;
+    return snap.data() as WorkspaceAccessGrant;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, path);
+  }
+}
+
+export async function ensureOwnerShareGrant(
+  ownerUid: string,
+  ownerEmail: string,
+  memberEmail: string
+): Promise<WorkspaceAccessGrant> {
+  const member = memberEmail.trim().toLowerCase();
+  const owner = ownerEmail.trim().toLowerCase();
+  const path = `workspaceAccess/${member}`;
+  try {
+    const ref = doc(db, 'workspaceAccess', member);
+    const snap = await getDoc(ref);
+    if (snap.exists()) {
+      const existing = snap.data() as WorkspaceAccessGrant;
+      if (existing.ownerId === ownerUid && existing.role === 'editor') {
+        return existing;
+      }
+      await updateDoc(ref, {
+        role: 'editor',
+        updatedAt: serverTimestamp(),
+      });
+      return { ...existing, role: 'editor', updatedAt: new Date() };
+    }
+    const payload = {
+      memberEmail: member,
+      ownerId: ownerUid,
+      ownerEmail: owner,
+      role: 'editor' as const,
+      updatedAt: serverTimestamp(),
+    };
+    await setDoc(ref, payload);
+    return {
+      memberEmail: member,
+      ownerId: ownerUid,
+      ownerEmail: owner,
+      role: 'editor',
+      updatedAt: new Date(),
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function revokeOwnerShareGrant(memberEmail: string): Promise<void> {
+  const email = memberEmail.trim().toLowerCase();
+  const path = `workspaceAccess/${email}`;
+  try {
+    await deleteDoc(doc(db, 'workspaceAccess', email));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+// ------------------------------------------------------------------
+// Document Follow-up Issues (ติดตามปัญหาเอกสารกับผู้ส่ง)
+// ------------------------------------------------------------------
+function sanitizeMissingDocs(docs?: string[]): string[] {
+  return (docs || []).slice(0, 10).map((d) => clipStr(d, 60)).filter(Boolean);
+}
+
+function sortDocIssues(list: DocIssue[]): DocIssue[] {
+  const statusRank: Record<DocIssue['status'], number> = {
+    open: 0,
+    following_up: 1,
+    waiting_sender: 2,
+    resolved: 3,
+    cancelled: 4,
+  };
+  const priorityRank: Record<DocIssue['priority'], number> = {
+    high: 0,
+    medium: 1,
+    low: 2,
+  };
+  return [...list].sort((a, b) => {
+    const sr = statusRank[a.status] - statusRank[b.status];
+    if (sr !== 0) return sr;
+    const pr = priorityRank[a.priority] - priorityRank[b.priority];
+    if (pr !== 0) return pr;
+    return (a.followUpDate || '99/99/9999').localeCompare(b.followUpDate || '99/99/9999');
+  });
+}
+
+function sanitizeDocIssueCore(
+  data: Omit<DocIssue, 'id' | 'createdAt' | 'updatedAt'>
+) {
+  return {
+    ownerId: data.ownerId,
+    companyId: safeCompanyId(data.companyId),
+    period: cleanPeriod(data.period),
+    issueType: data.issueType,
+    invoiceNo: clipStr(data.invoiceNo, FIELD_LIMITS.invoiceNo),
+    poGrnRef: clipStr(data.poGrnRef, FIELD_LIMITS.poGrnRef),
+    vendorName: clipStr(data.vendorName || 'ไม่ระบุผู้ขาย / ผู้ส่ง', FIELD_LIMITS.vendorName),
+    docSender: clipStr(data.docSender, 120),
+    missingDocs: sanitizeMissingDocs(data.missingDocs),
+    amount: roundMoney(data.amount),
+    priority: data.priority,
+    status: data.status,
+    reportedDate: clipStr(data.reportedDate, FIELD_LIMITS.invoiceDate),
+    followUpDate: clipStr(data.followUpDate, FIELD_LIMITS.invoiceDate),
+    resolvedDate: clipStr(data.resolvedDate, FIELD_LIMITS.invoiceDate),
+    lastContactNote: clipStr(data.lastContactNote, 1000),
+  };
+}
+
+export function subscribeDocIssues(
+  uid: string,
+  period: string,
+  onData: (rows: DocIssue[]) => void
+): () => void {
+  const path = 'docIssues';
+  const q = query(
+    collection(db, path),
+    where('ownerId', '==', uid),
+    where('period', '==', period),
+    limit(LIST_LIMIT)
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      onData(
+        sortDocIssues(
+          snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<DocIssue, 'id'>) }))
+        )
+      );
+    },
+    (error) => {
+      handleFirestoreError(error, OperationType.LIST, path);
+    }
+  );
+}
+
+export async function createDocIssue(
+  data: Omit<DocIssue, 'id' | 'createdAt' | 'updatedAt'>
+): Promise<string> {
+  const id = makeSafeId('iss');
+  const path = `docIssues/${id}`;
+  try {
+    await setDoc(doc(db, 'docIssues', id), {
+      ...sanitizeDocIssueCore(data),
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    return id;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function bulkCreateDocIssues(
+  items: Omit<DocIssue, 'id' | 'createdAt' | 'updatedAt'>[]
+): Promise<number> {
+  if (items.length === 0) return 0;
+  try {
+    for (let i = 0; i < items.length; i += BATCH_CHUNK) {
+      const slice = items.slice(i, i + BATCH_CHUNK);
+      const batch = writeBatch(db);
+      for (const item of slice) {
+        const id = makeSafeId('iss');
+        batch.set(doc(db, 'docIssues', id), {
+          ...sanitizeDocIssueCore(item),
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+      await batch.commit();
+    }
+    return items.length;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, 'docIssues');
+  }
+}
+
+export async function updateDocIssueFollowUp(
+  id: string,
+  patch: Pick<
+    DocIssue,
+    'status' | 'followUpDate' | 'resolvedDate' | 'lastContactNote' | 'missingDocs' | 'priority'
+  >
+): Promise<void> {
+  const path = `docIssues/${id}`;
+  try {
+    await updateDoc(doc(db, 'docIssues', id), {
+      status: patch.status,
+      followUpDate: clipStr(patch.followUpDate, FIELD_LIMITS.invoiceDate),
+      resolvedDate: clipStr(patch.resolvedDate, FIELD_LIMITS.invoiceDate),
+      lastContactNote: clipStr(patch.lastContactNote, 1000),
+      missingDocs: sanitizeMissingDocs(patch.missingDocs),
+      priority: patch.priority,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function updateDocIssueFull(
+  id: string,
+  patch: Omit<DocIssue, 'id' | 'ownerId' | 'period' | 'companyId' | 'createdAt' | 'updatedAt'>
+): Promise<void> {
+  const path = `docIssues/${id}`;
+  try {
+    await updateDoc(doc(db, 'docIssues', id), {
+      issueType: patch.issueType,
+      invoiceNo: clipStr(patch.invoiceNo, FIELD_LIMITS.invoiceNo),
+      poGrnRef: clipStr(patch.poGrnRef, FIELD_LIMITS.poGrnRef),
+      vendorName: clipStr(patch.vendorName || 'ไม่ระบุผู้ขาย / ผู้ส่ง', FIELD_LIMITS.vendorName),
+      docSender: clipStr(patch.docSender, 120),
+      missingDocs: sanitizeMissingDocs(patch.missingDocs),
+      amount: roundMoney(patch.amount),
+      priority: patch.priority,
+      status: patch.status,
+      reportedDate: clipStr(patch.reportedDate, FIELD_LIMITS.invoiceDate),
+      followUpDate: clipStr(patch.followUpDate, FIELD_LIMITS.invoiceDate),
+      resolvedDate: clipStr(patch.resolvedDate, FIELD_LIMITS.invoiceDate),
+      lastContactNote: clipStr(patch.lastContactNote, 1000),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteDocIssue(id: string): Promise<void> {
+  const path = `docIssues/${id}`;
+  try {
+    await deleteDoc(doc(db, 'docIssues', id));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+
