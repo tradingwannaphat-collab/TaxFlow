@@ -77,6 +77,18 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
     const actualTotal = roundMoney(billings.reduce((s, b) => s + b.actualAmount, 0));
     const awaitingBilling = billings.filter((b) => b.status === 'awaiting').length;
     const billingVariance = roundMoney(actualTotal - forecastTotal);
+    const billingSlipReceivedCount = billings.filter(
+      (b) => Boolean(b.hasBillingSlipReceived) || b.status !== 'awaiting'
+    ).length;
+    const billingSlipHandedOverCount = billings.filter((b) =>
+      Boolean(b.billingSlipHandedOver)
+    ).length;
+    const invBillingReceivedCount = invoices.filter((r) =>
+      Boolean(r.hasBillingSlipReceived)
+    ).length;
+    const invBillingHandedOverCount = invoices.filter((r) =>
+      Boolean(r.billingSlipHandedOver)
+    ).length;
 
     const activePayments = payments.filter((p) => p.status !== 'cancelled');
     const paidRows = activePayments.filter((p) => p.status === 'paid');
@@ -113,6 +125,10 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
       actualTotal,
       awaitingBilling,
       billingVariance,
+      billingSlipReceivedCount,
+      billingSlipHandedOverCount,
+      invBillingReceivedCount,
+      invBillingHandedOverCount,
       paidCount: paidRows.length,
       totalPayCount: activePayments.length,
       paidAmount,
@@ -237,7 +253,9 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
             {formatMoney(stats.forecastTotal)}
           </p>
           <p className="mt-1.5 text-xs text-slate-500 tabular-nums">
-            วางบิลจริง {formatMoney(stats.actualTotal)} บ. · รอ {stats.awaitingBilling} ราย
+            {billings.length > 0
+              ? `รับวางบิล ${stats.billingSlipReceivedCount}/${billings.length} · ส่งบัญชี ${stats.billingSlipHandedOverCount}`
+              : `รับวางบิล ${stats.invBillingReceivedCount} · ส่งบัญชี ${stats.invBillingHandedOverCount} ใบ`}
           </p>
         </div>
       </div>

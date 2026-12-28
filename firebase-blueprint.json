@@ -153,6 +153,12 @@
         "hasGrnDoc": {
           "type": "boolean"
         },
+        "hasBillingSlipReceived": {
+          "type": "boolean"
+        },
+        "billingSlipHandedOver": {
+          "type": "boolean"
+        },
         "verifyStatus": {
           "type": "string",
           "enum": ["pending", "verified", "issue", "handed_over"]
@@ -346,6 +352,20 @@
         },
         "actualAmount": {
           "type": "number"
+        },
+        "hasBillingSlipReceived": {
+          "type": "boolean"
+        },
+        "billingSlipHandedOver": {
+          "type": "boolean"
+        },
+        "billingSlipHandoverDate": {
+          "type": "string",
+          "maxLength": 20
+        },
+        "billingSlipReceiver": {
+          "type": "string",
+          "maxLength": 120
         },
         "status": {
           "type": "string",

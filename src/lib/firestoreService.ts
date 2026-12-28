@@ -273,6 +273,8 @@ function sanitizeInvoiceCore(
     poGrnRef: clipStr(data.poGrnRef, FIELD_LIMITS.poGrnRef),
     hasPhysicalDoc: Boolean(data.hasPhysicalDoc),
     hasGrnDoc: Boolean(data.hasGrnDoc),
+    hasBillingSlipReceived: Boolean(data.hasBillingSlipReceived),
+    billingSlipHandedOver: Boolean(data.billingSlipHandedOver),
     verifyStatus: data.verifyStatus,
     auditFlags: sanitizeAuditFlags(data.auditFlags),
     handoverBatchId: cleanBatchId(data.handoverBatchId),
@@ -398,6 +400,8 @@ export async function bulkUpdateInvoices(
           poGrnRef: clipStr(u.patch.poGrnRef, FIELD_LIMITS.poGrnRef),
           hasPhysicalDoc: Boolean(u.patch.hasPhysicalDoc),
           hasGrnDoc: Boolean(u.patch.hasGrnDoc),
+          hasBillingSlipReceived: Boolean(u.patch.hasBillingSlipReceived),
+          billingSlipHandedOver: Boolean(u.patch.billingSlipHandedOver),
           verifyStatus: u.patch.verifyStatus,
           auditFlags: sanitizeAuditFlags(u.patch.auditFlags),
           billingNoteDate: clipStr(u.patch.billingNoteDate, FIELD_LIMITS.invoiceDate),
@@ -425,11 +429,12 @@ export async function updateInvoiceVerification(
     | 'poGrnRef'
     | 'billingNoteDate'
     | 'remarks'
-  >
+  > &
+    Partial<Pick<TaxInvoice, 'hasBillingSlipReceived' | 'billingSlipHandedOver'>>
 ): Promise<void> {
   const path = `taxInvoices/${id}`;
   try {
-    await updateDoc(doc(db, 'taxInvoices', id), {
+    const payload: Record<string, unknown> = {
       hasPhysicalDoc: Boolean(patch.hasPhysicalDoc),
       hasGrnDoc: Boolean(patch.hasGrnDoc),
       verifyStatus: patch.verifyStatus,
@@ -439,7 +444,14 @@ export async function updateInvoiceVerification(
       billingNoteDate: clipStr(patch.billingNoteDate, FIELD_LIMITS.invoiceDate),
       remarks: clipStr(patch.remarks, FIELD_LIMITS.remarks),
       updatedAt: serverTimestamp(),
-    });
+    };
+    if (patch.hasBillingSlipReceived !== undefined) {
+      payload.hasBillingSlipReceived = Boolean(patch.hasBillingSlipReceived);
+    }
+    if (patch.billingSlipHandedOver !== undefined) {
+      payload.billingSlipHandedOver = Boolean(patch.billingSlipHandedOver);
+    }
+    await updateDoc(doc(db, 'taxInvoices', id), payload);
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
@@ -714,6 +726,10 @@ function sanitizeBillingCore(
     actualBillingDate: clipStr(data.actualBillingDate, FIELD_LIMITS.invoiceDate),
     billingSlipNo: clipStr(data.billingSlipNo, FIELD_LIMITS.billingSlipNo),
     actualAmount: roundMoney(data.actualAmount),
+    hasBillingSlipReceived: Boolean(data.hasBillingSlipReceived),
+    billingSlipHandedOver: Boolean(data.billingSlipHandedOver),
+    billingSlipHandoverDate: clipStr(data.billingSlipHandoverDate, FIELD_LIMITS.invoiceDate),
+    billingSlipReceiver: clipStr(data.billingSlipReceiver, FIELD_LIMITS.leadName),
     status: data.status,
     invoiceRefNote: clipStr(data.invoiceRefNote, FIELD_LIMITS.invoiceRefNote),
     remarks: clipStr(data.remarks, FIELD_LIMITS.remarks),
@@ -814,7 +830,16 @@ export async function updateBillingActual(
   patch: Pick<
     BillingTracker,
     'actualBillingDate' | 'billingSlipNo' | 'actualAmount' | 'status' | 'remarks'
-  >
+  > &
+    Partial<
+      Pick<
+        BillingTracker,
+        | 'hasBillingSlipReceived'
+        | 'billingSlipHandedOver'
+        | 'billingSlipHandoverDate'
+        | 'billingSlipReceiver'
+      >
+    >
 ): Promise<void> {
   const path = `billingTrackers/${id}`;
   try {
@@ -822,8 +847,35 @@ export async function updateBillingActual(
       actualBillingDate: clipStr(patch.actualBillingDate, FIELD_LIMITS.invoiceDate),
       billingSlipNo: clipStr(patch.billingSlipNo, FIELD_LIMITS.billingSlipNo),
       actualAmount: roundMoney(patch.actualAmount),
+      hasBillingSlipReceived: Boolean(patch.hasBillingSlipReceived),
+      billingSlipHandedOver: Boolean(patch.billingSlipHandedOver),
+      billingSlipHandoverDate: clipStr(patch.billingSlipHandoverDate, FIELD_LIMITS.invoiceDate),
+      billingSlipReceiver: clipStr(patch.billingSlipReceiver, FIELD_LIMITS.leadName),
       status: patch.status,
       remarks: clipStr(patch.remarks, FIELD_LIMITS.remarks),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function updateBillingDocFlags(
+  id: string,
+  patch: {
+    hasBillingSlipReceived: boolean;
+    billingSlipHandedOver: boolean;
+    billingSlipHandoverDate: string;
+    billingSlipReceiver: string;
+  }
+): Promise<void> {
+  const path = `billingTrackers/${id}`;
+  try {
+    await updateDoc(doc(db, 'billingTrackers', id), {
+      hasBillingSlipReceived: Boolean(patch.hasBillingSlipReceived),
+      billingSlipHandedOver: Boolean(patch.billingSlipHandedOver),
+      billingSlipHandoverDate: clipStr(patch.billingSlipHandoverDate, FIELD_LIMITS.invoiceDate),
+      billingSlipReceiver: clipStr(patch.billingSlipReceiver, FIELD_LIMITS.leadName),
       updatedAt: serverTimestamp(),
     });
   } catch (error) {
@@ -846,6 +898,10 @@ export async function updateBillingFull(
       actualBillingDate: clipStr(patch.actualBillingDate, FIELD_LIMITS.invoiceDate),
       billingSlipNo: clipStr(patch.billingSlipNo, FIELD_LIMITS.billingSlipNo),
       actualAmount: roundMoney(patch.actualAmount),
+      hasBillingSlipReceived: Boolean(patch.hasBillingSlipReceived),
+      billingSlipHandedOver: Boolean(patch.billingSlipHandedOver),
+      billingSlipHandoverDate: clipStr(patch.billingSlipHandoverDate, FIELD_LIMITS.invoiceDate),
+      billingSlipReceiver: clipStr(patch.billingSlipReceiver, FIELD_LIMITS.leadName),
       status: patch.status,
       invoiceRefNote: clipStr(patch.invoiceRefNote, FIELD_LIMITS.invoiceRefNote),
       remarks: clipStr(patch.remarks, FIELD_LIMITS.remarks),

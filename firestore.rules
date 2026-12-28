@@ -242,6 +242,8 @@ service cloud.firestore {
           'poGrnRef',
           'hasPhysicalDoc',
           'hasGrnDoc',
+          'hasBillingSlipReceived',
+          'billingSlipHandedOver',
           'verifyStatus',
           'auditFlags',
           'handoverBatchId',
@@ -269,6 +271,8 @@ service cloud.firestore {
         && isBoundedString(data.poGrnRef, 0, 200)
         && data.hasPhysicalDoc is bool
         && data.hasGrnDoc is bool
+        && (!('hasBillingSlipReceived' in data) || data.hasBillingSlipReceived is bool)
+        && (!('billingSlipHandedOver' in data) || data.billingSlipHandedOver is bool)
         && data.verifyStatus in ['pending', 'verified', 'issue', 'handed_over']
         && isValidAuditFlags(data.auditFlags)
         && (data.handoverBatchId == '' || isValidId(data.handoverBatchId))
@@ -377,6 +381,10 @@ service cloud.firestore {
           'actualBillingDate',
           'billingSlipNo',
           'actualAmount',
+          'hasBillingSlipReceived',
+          'billingSlipHandedOver',
+          'billingSlipHandoverDate',
+          'billingSlipReceiver',
           'status',
           'invoiceRefNote',
           'remarks',
@@ -397,6 +405,10 @@ service cloud.firestore {
         && isBoundedString(data.actualBillingDate, 0, 20)
         && isBoundedString(data.billingSlipNo, 0, 80)
         && isValidAmount(data.actualAmount)
+        && (!('hasBillingSlipReceived' in data) || data.hasBillingSlipReceived is bool)
+        && (!('billingSlipHandedOver' in data) || data.billingSlipHandedOver is bool)
+        && (!('billingSlipHandoverDate' in data) || isBoundedString(data.billingSlipHandoverDate, 0, 20))
+        && (!('billingSlipReceiver' in data) || isBoundedString(data.billingSlipReceiver, 0, 120))
         && data.status in ['awaiting', 'matched', 'over', 'under', 'partial']
         && isBoundedString(data.invoiceRefNote, 0, 200)
         && isBoundedString(data.remarks, 0, 300)
@@ -683,6 +695,8 @@ service cloud.firestore {
           incoming().diff(existing()).affectedKeys().hasOnly([
             'hasPhysicalDoc',
             'hasGrnDoc',
+            'hasBillingSlipReceived',
+            'billingSlipHandedOver',
             'verifyStatus',
             'auditFlags',
             'weekNo',
@@ -707,6 +721,8 @@ service cloud.firestore {
             'poGrnRef',
             'hasPhysicalDoc',
             'hasGrnDoc',
+            'hasBillingSlipReceived',
+            'billingSlipHandedOver',
             'verifyStatus',
             'auditFlags',
             'billingNoteDate',
@@ -813,6 +829,10 @@ service cloud.firestore {
             'actualBillingDate',
             'billingSlipNo',
             'actualAmount',
+            'hasBillingSlipReceived',
+            'billingSlipHandedOver',
+            'billingSlipHandoverDate',
+            'billingSlipReceiver',
             'status',
             'remarks',
             'updatedAt'
@@ -828,9 +848,22 @@ service cloud.firestore {
             'actualBillingDate',
             'billingSlipNo',
             'actualAmount',
+            'hasBillingSlipReceived',
+            'billingSlipHandedOver',
+            'billingSlipHandoverDate',
+            'billingSlipReceiver',
             'status',
             'invoiceRefNote',
             'remarks',
+            'updatedAt'
+          ])
+          ||
+          // Action 3: Quick toggle billing slip received / handed over to accounting
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'hasBillingSlipReceived',
+            'billingSlipHandedOver',
+            'billingSlipHandoverDate',
+            'billingSlipReceiver',
             'updatedAt'
           ])
         );

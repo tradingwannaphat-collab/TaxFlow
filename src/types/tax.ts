@@ -51,6 +51,8 @@ export interface TaxInvoice {
   poGrnRef: string;
   hasPhysicalDoc: boolean;
   hasGrnDoc: boolean;
+  hasBillingSlipReceived?: boolean;
+  billingSlipHandedOver?: boolean;
   verifyStatus: VerifyStatus;
   auditFlags: string[];
   handoverBatchId: string;
@@ -97,6 +99,10 @@ export interface BillingTracker {
   actualBillingDate: string;
   billingSlipNo: string;
   actualAmount: number;
+  hasBillingSlipReceived?: boolean;
+  billingSlipHandedOver?: boolean;
+  billingSlipHandoverDate?: string;
+  billingSlipReceiver?: string;
   status: BillingStatus;
   invoiceRefNote: string;
   remarks: string;

@@ -75,7 +75,8 @@ interface TaxVerificationViewProps {
       | 'poGrnRef'
       | 'billingNoteDate'
       | 'remarks'
-    >
+    > &
+      Partial<Pick<TaxInvoice, 'hasBillingSlipReceived' | 'billingSlipHandedOver'>>
   ) => Promise<void>;
   onFullUpdate: (
     id: string,
@@ -101,7 +102,12 @@ const ATTACHED_DEC_2569_CSV_URL =
 const ATTACHED_DEC_2569_COUNT = 170;
 const ATTACHED_DEC_2569_BASE = 4234636.15;
 
-type StatusFilter = 'all' | VerifyStatus | 'flagged';
+type StatusFilter =
+  | 'all'
+  | VerifyStatus
+  | 'flagged'
+  | 'billing_received'
+  | 'billing_handed_over';
 
 export const TaxVerificationView: React.FC<TaxVerificationViewProps> = ({
   ownerId,
@@ -202,6 +208,8 @@ export const TaxVerificationView: React.FC<TaxVerificationViewProps> = ({
     poGrnRef: '',
     hasPhysicalDoc: false,
     hasGrnDoc: false,
+    hasBillingSlipReceived: false,
+    billingSlipHandedOver: false,
     verifyStatus: 'pending' as VerifyStatus,
     billingNoteDate: '',
     remarks: '',
@@ -244,6 +252,10 @@ export const TaxVerificationView: React.FC<TaxVerificationViewProps> = ({
       if (weekFilter !== 'all' && inv.weekNo !== weekFilter) return false;
       if (statusFilter === 'flagged') {
         if (inv.auditFlags.length === 0 && inv.verifyStatus !== 'issue') return false;
+      } else if (statusFilter === 'billing_received') {
+        if (!inv.hasBillingSlipReceived) return false;
+      } else if (statusFilter === 'billing_handed_over') {
+        if (!inv.billingSlipHandedOver) return false;
       } else if (statusFilter !== 'all' && inv.verifyStatus !== statusFilter) {
         return false;
       }
@@ -478,10 +490,29 @@ export const TaxVerificationView: React.FC<TaxVerificationViewProps> = ({
 
   const handleToggleCheck = async (
     inv: TaxInvoice,
-    field: 'hasPhysicalDoc' | 'hasGrnDoc'
+    field:
+      | 'hasPhysicalDoc'
+      | 'hasGrnDoc'
+      | 'hasBillingSlipReceived'
+      | 'billingSlipHandedOver'
   ) => {
     const nextPhysical = field === 'hasPhysicalDoc' ? !inv.hasPhysicalDoc : inv.hasPhysicalDoc;
     const nextGrn = field === 'hasGrnDoc' ? !inv.hasGrnDoc : inv.hasGrnDoc;
+    let nextBillingRecv =
+      field === 'hasBillingSlipReceived'
+        ? !inv.hasBillingSlipReceived
+        : Boolean(inv.hasBillingSlipReceived);
+    let nextBillingSent =
+      field === 'billingSlipHandedOver'
+        ? !inv.billingSlipHandedOver
+        : Boolean(inv.billingSlipHandedOver);
+
+    if (field === 'hasBillingSlipReceived' && !nextBillingRecv) {
+      nextBillingSent = false;
+    } else if (field === 'billingSlipHandedOver' && nextBillingSent) {
+      nextBillingRecv = true;
+    }
+
     let nextStatus = inv.verifyStatus;
     if (inv.verifyStatus !== 'handed_over' && inv.verifyStatus !== 'issue') {
       nextStatus = nextPhysical && nextGrn ? 'verified' : 'pending';
@@ -489,6 +520,8 @@ export const TaxVerificationView: React.FC<TaxVerificationViewProps> = ({
     await onQuickUpdate(inv.id, {
       hasPhysicalDoc: nextPhysical,
       hasGrnDoc: nextGrn,
+      hasBillingSlipReceived: nextBillingRecv,
+      billingSlipHandedOver: nextBillingSent,
       verifyStatus: nextStatus,
       auditFlags: inv.auditFlags,
       weekNo: inv.weekNo,
@@ -502,6 +535,8 @@ export const TaxVerificationView: React.FC<TaxVerificationViewProps> = ({
     await onQuickUpdate(inv.id, {
       hasPhysicalDoc: inv.hasPhysicalDoc,
       hasGrnDoc: inv.hasGrnDoc,
+      hasBillingSlipReceived: Boolean(inv.hasBillingSlipReceived),
+      billingSlipHandedOver: Boolean(inv.billingSlipHandedOver),
       verifyStatus: newStatus,
       auditFlags: inv.auditFlags,
       weekNo: inv.weekNo,
@@ -517,7 +552,29 @@ export const TaxVerificationView: React.FC<TaxVerificationViewProps> = ({
       await onQuickUpdate(inv.id, {
         hasPhysicalDoc: true,
         hasGrnDoc: true,
+        hasBillingSlipReceived: Boolean(inv.hasBillingSlipReceived),
+        billingSlipHandedOver: Boolean(inv.billingSlipHandedOver),
         verifyStatus: 'verified',
+        auditFlags: inv.auditFlags,
+        weekNo: inv.weekNo,
+        poGrnRef: inv.poGrnRef,
+        billingNoteDate: inv.billingNoteDate,
+        remarks: inv.remarks,
+      });
+    }
+    setSelectedIds(new Set());
+  };
+
+  const handleBulkBillingFlag = async (stage: 'received' | 'handed_over') => {
+    const targets = invoices.filter((r) => selectedIds.has(r.id));
+    for (const inv of targets) {
+      await onQuickUpdate(inv.id, {
+        hasPhysicalDoc: inv.hasPhysicalDoc,
+        hasGrnDoc: inv.hasGrnDoc,
+        hasBillingSlipReceived: true,
+        billingSlipHandedOver:
+          stage === 'handed_over' ? true : Boolean(inv.billingSlipHandedOver),
+        verifyStatus: inv.verifyStatus,
         auditFlags: inv.auditFlags,
         weekNo: inv.weekNo,
         poGrnRef: inv.poGrnRef,
@@ -545,6 +602,8 @@ export const TaxVerificationView: React.FC<TaxVerificationViewProps> = ({
       poGrnRef: '',
       hasPhysicalDoc: true,
       hasGrnDoc: true,
+      hasBillingSlipReceived: false,
+      billingSlipHandedOver: false,
       verifyStatus: 'pending',
       billingNoteDate: '',
       remarks: '',
@@ -568,6 +627,8 @@ export const TaxVerificationView: React.FC<TaxVerificationViewProps> = ({
       poGrnRef: inv.poGrnRef,
       hasPhysicalDoc: inv.hasPhysicalDoc,
       hasGrnDoc: inv.hasGrnDoc,
+      hasBillingSlipReceived: Boolean(inv.hasBillingSlipReceived),
+      billingSlipHandedOver: Boolean(inv.billingSlipHandedOver),
       verifyStatus: inv.verifyStatus,
       billingNoteDate: inv.billingNoteDate,
       remarks: inv.remarks,
@@ -619,6 +680,8 @@ export const TaxVerificationView: React.FC<TaxVerificationViewProps> = ({
           poGrnRef: formState.poGrnRef,
           hasPhysicalDoc: formState.hasPhysicalDoc,
           hasGrnDoc: formState.hasGrnDoc,
+          hasBillingSlipReceived: formState.hasBillingSlipReceived,
+          billingSlipHandedOver: formState.billingSlipHandedOver,
           verifyStatus: formState.verifyStatus,
           auditFlags: flags,
           billingNoteDate: formState.billingNoteDate,
@@ -642,6 +705,8 @@ export const TaxVerificationView: React.FC<TaxVerificationViewProps> = ({
           poGrnRef: formState.poGrnRef,
           hasPhysicalDoc: formState.hasPhysicalDoc,
           hasGrnDoc: formState.hasGrnDoc,
+          hasBillingSlipReceived: formState.hasBillingSlipReceived,
+          billingSlipHandedOver: formState.billingSlipHandedOver,
           verifyStatus: formState.verifyStatus,
           auditFlags: flags,
           handoverBatchId: '',
@@ -872,6 +937,8 @@ export const TaxVerificationView: React.FC<TaxVerificationViewProps> = ({
                 ['pending', 'รอตรวจ'],
                 ['verified', 'ปกติ'],
                 ['flagged', 'พบข้อสังเกต'],
+                ['billing_received', 'รับวางบิลแล้ว'],
+                ['billing_handed_over', 'ส่งวางบิลแล้ว'],
                 ['handed_over', 'ส่งมอบแล้ว'],
               ] as [StatusFilter, string][]
             ).map(([key, label]) => (
@@ -910,7 +977,7 @@ export const TaxVerificationView: React.FC<TaxVerificationViewProps> = ({
           <span className="text-sm font-medium tabular-nums">
             เลือกอยู่ {selectedIds.size} รายการ
           </span>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
               onClick={handleBulkVerify}
@@ -918,6 +985,22 @@ export const TaxVerificationView: React.FC<TaxVerificationViewProps> = ({
             >
               <Check className="w-3.5 h-3.5" />
               ทำเครื่องหมายตรวจแล้ว
+            </button>
+            <button
+              type="button"
+              onClick={() => handleBulkBillingFlag('received')}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-white/15 hover:bg-white/25 rounded-md transition-colors whitespace-nowrap"
+            >
+              <Check className="w-3.5 h-3.5" />
+              รับวางบิลแล้ว
+            </button>
+            <button
+              type="button"
+              onClick={() => handleBulkBillingFlag('handed_over')}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-white/15 hover:bg-white/25 rounded-md transition-colors whitespace-nowrap"
+            >
+              <Check className="w-3.5 h-3.5" />
+              ส่งวางบิลให้บัญชีแล้ว
             </button>
             <button
               type="button"
@@ -999,6 +1082,18 @@ export const TaxVerificationView: React.FC<TaxVerificationViewProps> = ({
                   <th className="py-3 px-2 whitespace-nowrap">GRN / PO</th>
                   <th className="py-3 px-2 text-center whitespace-nowrap">ใบจริง</th>
                   <th className="py-3 px-2 text-center whitespace-nowrap">GRN</th>
+                  <th
+                    className="py-3 px-2 text-center whitespace-nowrap"
+                    title="จัดซื้อรับใบวางบิลแล้ว"
+                  >
+                    รับวางบิล
+                  </th>
+                  <th
+                    className="py-3 px-2 text-center whitespace-nowrap"
+                    title="ส่งมอบใบวางบิลให้บัญชีแล้ว"
+                  >
+                    ส่งวางบิล
+                  </th>
                   <th className="py-3 px-2 whitespace-nowrap">สถานะ</th>
                   <th className="py-3 pl-2 pr-4 text-right whitespace-nowrap">จัดการ</th>
                 </tr>
@@ -1083,6 +1178,26 @@ export const TaxVerificationView: React.FC<TaxVerificationViewProps> = ({
                           className="rounded border-slate-300 text-emerald-700 w-4 h-4 cursor-pointer"
                         />
                       </td>
+                      <td className="py-2.5 px-2 text-center">
+                        <input
+                          type="checkbox"
+                          checked={Boolean(inv.hasBillingSlipReceived)}
+                          onChange={() => handleToggleCheck(inv, 'hasBillingSlipReceived')}
+                          aria-label={`จัดซื้อรับใบวางบิลแล้ว ${inv.invoiceNo}`}
+                          title="จัดซื้อรับใบวางบิลแล้ว"
+                          className="rounded border-slate-300 text-[#1e3a5f] w-4 h-4 cursor-pointer"
+                        />
+                      </td>
+                      <td className="py-2.5 px-2 text-center">
+                        <input
+                          type="checkbox"
+                          checked={Boolean(inv.billingSlipHandedOver)}
+                          onChange={() => handleToggleCheck(inv, 'billingSlipHandedOver')}
+                          aria-label={`ส่งมอบใบวางบิลให้บัญชีแล้ว ${inv.invoiceNo}`}
+                          title="ส่งมอบใบวางบิลให้บัญชีแล้ว"
+                          className="rounded border-slate-300 text-emerald-700 w-4 h-4 cursor-pointer"
+                        />
+                      </td>
                       <td className="py-2.5 px-2 whitespace-nowrap">
                         <select
                           value={inv.verifyStatus}
@@ -1137,7 +1252,7 @@ export const TaxVerificationView: React.FC<TaxVerificationViewProps> = ({
                 })}
                 {filtered.length === 0 && (
                   <tr>
-                    <td colSpan={12} className="py-10 text-center text-sm text-slate-500">
+                    <td colSpan={14} className="py-10 text-center text-sm text-slate-500">
                       ไม่พบรายการที่ตรงกับเงื่อนไขการค้นหา
                     </td>
                   </tr>
@@ -1158,7 +1273,7 @@ export const TaxVerificationView: React.FC<TaxVerificationViewProps> = ({
                     <td className="py-3 px-2 text-right font-mono tabular-nums text-[#1e3a5f]">
                       {formatMoney(filteredTotals.total)}
                     </td>
-                    <td colSpan={5} />
+                    <td colSpan={7} />
                   </tr>
                 </tfoot>
               )}
@@ -1726,6 +1841,38 @@ export const TaxVerificationView: React.FC<TaxVerificationViewProps> = ({
                     className="rounded border-slate-300 text-emerald-700 w-4 h-4"
                   />
                   <span>มีเอกสารรับสินค้า GRN / PO</span>
+                </label>
+                <label className="inline-flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={formState.hasBillingSlipReceived}
+                    onChange={(e) => {
+                      const checked = e.target.checked;
+                      setFormState((s) => ({
+                        ...s,
+                        hasBillingSlipReceived: checked,
+                        billingSlipHandedOver: checked ? s.billingSlipHandedOver : false,
+                      }));
+                    }}
+                    className="rounded border-slate-300 text-[#1e3a5f] w-4 h-4"
+                  />
+                  <span>จัดซื้อรับใบวางบิลแล้ว</span>
+                </label>
+                <label className="inline-flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={formState.billingSlipHandedOver}
+                    onChange={(e) => {
+                      const checked = e.target.checked;
+                      setFormState((s) => ({
+                        ...s,
+                        hasBillingSlipReceived: checked ? true : s.hasBillingSlipReceived,
+                        billingSlipHandedOver: checked,
+                      }));
+                    }}
+                    className="rounded border-slate-300 text-emerald-700 w-4 h-4"
+                  />
+                  <span>ส่งมอบใบวางบิลให้บัญชีแล้ว</span>
                 </label>
               </div>
               <div className="sm:col-span-2">

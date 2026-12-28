@@ -73,6 +73,7 @@ import {
   subscribeSharedWorkspaceAccess,
   subscribeSupplierPayments,
   updateBillingActual,
+  updateBillingDocFlags,
   updateBillingFull,
   updateCompanyProfile,
   updateDocIssueFollowUp,
@@ -994,6 +995,7 @@ function WorkspaceApp({ user }: { user: User }) {
             <BillingTrackerView
               ownerId={uid}
               period={activePeriod}
+              accountingLead={activeCompany.accountingLead}
               invoices={companyInvoices}
               trackers={companyBillings}
               loading={loadingData}
@@ -1010,6 +1012,16 @@ function WorkspaceApp({ user }: { user: User }) {
               onRecordActual={async (id, patch) => {
                 await updateBillingActual(id, patch);
                 showToast('บันทึกยอดวางบิลจริงเรียบร้อยแล้ว');
+              }}
+              onToggleDocFlags={async (id, patch) => {
+                await updateBillingDocFlags(id, patch);
+                showToast(
+                  patch.billingSlipHandedOver
+                    ? 'บันทึกส่งมอบใบวางบิลให้บัญชีแล้ว'
+                    : patch.hasBillingSlipReceived
+                    ? 'บันทึกจัดซื้อรับใบวางบิลแล้ว'
+                    : 'อัปเดตสถานะใบวางบิลแล้ว'
+                );
               }}
               onUpdateFull={async (id, patch) => {
                 await updateBillingFull(id, patch);
