@@ -356,6 +356,9 @@
         "hasBillingSlipReceived": {
           "type": "boolean"
         },
+        "billingSlipScanReceived": {
+          "type": "boolean"
+        },
         "billingSlipHandedOver": {
           "type": "boolean"
         },

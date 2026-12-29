@@ -674,8 +674,12 @@ export function exportBillingComparisonExcel(
       เลขที่ใบวางบิล: t.billingSlipNo,
       ยอดวางบิลจริง: t.actualAmount,
       ผลต่าง_จริงลบคาดการณ์: diff,
-      จัดซื้อรับใบวางบิลแล้ว:
-        t.hasBillingSlipReceived || t.status !== 'awaiting' ? 'รับแล้ว' : 'ยังไม่รับ',
+      จัดซื้อรับใบวางบิลแล้ว: t.billingSlipScanReceived
+        ? 'ได้รับไฟล์สแกน (รอตัวจริง)'
+        : t.hasBillingSlipReceived || t.status !== 'awaiting'
+        ? 'รับแล้ว'
+        : 'ยังไม่รับ',
+      ได้รับไฟล์สแกนรอตัวจริง: t.billingSlipScanReceived ? 'ใช่ (รอตัวจริง)' : '-',
       ส่งมอบใบวางบิลให้บัญชีแล้ว: t.billingSlipHandedOver ? 'ส่งแล้ว' : 'ยังไม่ส่ง',
       วันที่ส่งมอบใบวางบิลให้บัญชี: t.billingSlipHandoverDate || '',
       ผู้รับใบวางบิลฝั่งบัญชี: t.billingSlipReceiver || '',

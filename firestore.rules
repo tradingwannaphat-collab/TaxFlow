@@ -382,6 +382,7 @@ service cloud.firestore {
           'billingSlipNo',
           'actualAmount',
           'hasBillingSlipReceived',
+          'billingSlipScanReceived',
           'billingSlipHandedOver',
           'billingSlipHandoverDate',
           'billingSlipReceiver',
@@ -406,6 +407,7 @@ service cloud.firestore {
         && isBoundedString(data.billingSlipNo, 0, 80)
         && isValidAmount(data.actualAmount)
         && (!('hasBillingSlipReceived' in data) || data.hasBillingSlipReceived is bool)
+        && (!('billingSlipScanReceived' in data) || data.billingSlipScanReceived is bool)
         && (!('billingSlipHandedOver' in data) || data.billingSlipHandedOver is bool)
         && (!('billingSlipHandoverDate' in data) || isBoundedString(data.billingSlipHandoverDate, 0, 20))
         && (!('billingSlipReceiver' in data) || isBoundedString(data.billingSlipReceiver, 0, 120))
@@ -830,6 +832,7 @@ service cloud.firestore {
             'billingSlipNo',
             'actualAmount',
             'hasBillingSlipReceived',
+            'billingSlipScanReceived',
             'billingSlipHandedOver',
             'billingSlipHandoverDate',
             'billingSlipReceiver',
@@ -849,6 +852,7 @@ service cloud.firestore {
             'billingSlipNo',
             'actualAmount',
             'hasBillingSlipReceived',
+            'billingSlipScanReceived',
             'billingSlipHandedOver',
             'billingSlipHandoverDate',
             'billingSlipReceiver',
@@ -858,9 +862,10 @@ service cloud.firestore {
             'updatedAt'
           ])
           ||
-          // Action 3: Quick toggle billing slip received / handed over to accounting
+          // Action 3: Quick toggle billing slip received / scan received / handed over to accounting
           incoming().diff(existing()).affectedKeys().hasOnly([
             'hasBillingSlipReceived',
+            'billingSlipScanReceived',
             'billingSlipHandedOver',
             'billingSlipHandoverDate',
             'billingSlipReceiver',

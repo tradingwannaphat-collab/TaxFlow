@@ -77,8 +77,11 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
     const actualTotal = roundMoney(billings.reduce((s, b) => s + b.actualAmount, 0));
     const awaitingBilling = billings.filter((b) => b.status === 'awaiting').length;
     const billingVariance = roundMoney(actualTotal - forecastTotal);
+    const billingSlipScanWaitingCount = billings.filter((b) =>
+      Boolean(b.billingSlipScanReceived)
+    ).length;
     const billingSlipReceivedCount = billings.filter(
-      (b) => Boolean(b.hasBillingSlipReceived) || b.status !== 'awaiting'
+      (b) => !b.billingSlipScanReceived && (Boolean(b.hasBillingSlipReceived) || b.status !== 'awaiting')
     ).length;
     const billingSlipHandedOverCount = billings.filter((b) =>
       Boolean(b.billingSlipHandedOver)
@@ -125,6 +128,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
       actualTotal,
       awaitingBilling,
       billingVariance,
+      billingSlipScanWaitingCount,
       billingSlipReceivedCount,
       billingSlipHandedOverCount,
       invBillingReceivedCount,
@@ -254,7 +258,11 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
           </p>
           <p className="mt-1.5 text-xs text-slate-500 tabular-nums">
             {billings.length > 0
-              ? `รับวางบิล ${stats.billingSlipReceivedCount}/${billings.length} · ส่งบัญชี ${stats.billingSlipHandedOverCount}`
+              ? `รับวางบิล ${stats.billingSlipReceivedCount}/${billings.length} · ส่งบัญชี ${stats.billingSlipHandedOverCount}${
+                  stats.billingSlipScanWaitingCount > 0
+                    ? ` · สแกนรอตัวจริง ${stats.billingSlipScanWaitingCount}`
+                    : ''
+                }`
               : `รับวางบิล ${stats.invBillingReceivedCount} · ส่งบัญชี ${stats.invBillingHandedOverCount} ใบ`}
           </p>
         </div>

@@ -1018,6 +1018,8 @@ function WorkspaceApp({ user }: { user: User }) {
                 showToast(
                   patch.billingSlipHandedOver
                     ? 'บันทึกส่งมอบใบวางบิลให้บัญชีแล้ว'
+                    : patch.billingSlipScanReceived
+                    ? 'บันทึกได้รับไฟล์สแกน (รอตัวจริง) แล้ว'
                     : patch.hasBillingSlipReceived
                     ? 'บันทึกจัดซื้อรับใบวางบิลแล้ว'
                     : 'อัปเดตสถานะใบวางบิลแล้ว'

@@ -727,6 +727,7 @@ function sanitizeBillingCore(
     billingSlipNo: clipStr(data.billingSlipNo, FIELD_LIMITS.billingSlipNo),
     actualAmount: roundMoney(data.actualAmount),
     hasBillingSlipReceived: Boolean(data.hasBillingSlipReceived),
+    billingSlipScanReceived: Boolean(data.billingSlipScanReceived),
     billingSlipHandedOver: Boolean(data.billingSlipHandedOver),
     billingSlipHandoverDate: clipStr(data.billingSlipHandoverDate, FIELD_LIMITS.invoiceDate),
     billingSlipReceiver: clipStr(data.billingSlipReceiver, FIELD_LIMITS.leadName),
@@ -835,6 +836,7 @@ export async function updateBillingActual(
       Pick<
         BillingTracker,
         | 'hasBillingSlipReceived'
+        | 'billingSlipScanReceived'
         | 'billingSlipHandedOver'
         | 'billingSlipHandoverDate'
         | 'billingSlipReceiver'
@@ -848,6 +850,7 @@ export async function updateBillingActual(
       billingSlipNo: clipStr(patch.billingSlipNo, FIELD_LIMITS.billingSlipNo),
       actualAmount: roundMoney(patch.actualAmount),
       hasBillingSlipReceived: Boolean(patch.hasBillingSlipReceived),
+      billingSlipScanReceived: Boolean(patch.billingSlipScanReceived),
       billingSlipHandedOver: Boolean(patch.billingSlipHandedOver),
       billingSlipHandoverDate: clipStr(patch.billingSlipHandoverDate, FIELD_LIMITS.invoiceDate),
       billingSlipReceiver: clipStr(patch.billingSlipReceiver, FIELD_LIMITS.leadName),
@@ -864,6 +867,7 @@ export async function updateBillingDocFlags(
   id: string,
   patch: {
     hasBillingSlipReceived: boolean;
+    billingSlipScanReceived: boolean;
     billingSlipHandedOver: boolean;
     billingSlipHandoverDate: string;
     billingSlipReceiver: string;
@@ -873,6 +877,7 @@ export async function updateBillingDocFlags(
   try {
     await updateDoc(doc(db, 'billingTrackers', id), {
       hasBillingSlipReceived: Boolean(patch.hasBillingSlipReceived),
+      billingSlipScanReceived: Boolean(patch.billingSlipScanReceived),
       billingSlipHandedOver: Boolean(patch.billingSlipHandedOver),
       billingSlipHandoverDate: clipStr(patch.billingSlipHandoverDate, FIELD_LIMITS.invoiceDate),
       billingSlipReceiver: clipStr(patch.billingSlipReceiver, FIELD_LIMITS.leadName),
@@ -899,6 +904,7 @@ export async function updateBillingFull(
       billingSlipNo: clipStr(patch.billingSlipNo, FIELD_LIMITS.billingSlipNo),
       actualAmount: roundMoney(patch.actualAmount),
       hasBillingSlipReceived: Boolean(patch.hasBillingSlipReceived),
+      billingSlipScanReceived: Boolean(patch.billingSlipScanReceived),
       billingSlipHandedOver: Boolean(patch.billingSlipHandedOver),
       billingSlipHandoverDate: clipStr(patch.billingSlipHandoverDate, FIELD_LIMITS.invoiceDate),
       billingSlipReceiver: clipStr(patch.billingSlipReceiver, FIELD_LIMITS.leadName),

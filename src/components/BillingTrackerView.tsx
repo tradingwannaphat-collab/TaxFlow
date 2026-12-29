@@ -16,6 +16,7 @@ import {
   Pencil,
   Plus,
   RefreshCw,
+  ScanLine,
   Trash2,
   X,
 } from 'lucide-react';
@@ -52,6 +53,7 @@ interface BillingTrackerViewProps {
         Pick<
           BillingTracker,
           | 'hasBillingSlipReceived'
+          | 'billingSlipScanReceived'
           | 'billingSlipHandedOver'
           | 'billingSlipHandoverDate'
           | 'billingSlipReceiver'
@@ -62,6 +64,7 @@ interface BillingTrackerViewProps {
     id: string,
     patch: {
       hasBillingSlipReceived: boolean;
+      billingSlipScanReceived: boolean;
       billingSlipHandedOver: boolean;
       billingSlipHandoverDate: string;
       billingSlipReceiver: string;
@@ -74,7 +77,12 @@ interface BillingTrackerViewProps {
   onDelete: (id: string) => Promise<void>;
 }
 
-type DocStageFilter = 'all' | 'not_received' | 'received_pending_send' | 'handed_over';
+type DocStageFilter =
+  | 'all'
+  | 'not_received'
+  | 'scan_waiting'
+  | 'received_pending_send'
+  | 'handed_over';
 
 export const BillingTrackerView: React.FC<BillingTrackerViewProps> = ({
   ownerId,
@@ -115,19 +123,27 @@ export const BillingTrackerView: React.FC<BillingTrackerViewProps> = ({
     billingSlipNo: '',
     actualAmount: '',
     hasBillingSlipReceived: true,
+    billingSlipScanReceived: false,
     billingSlipHandedOver: false,
     billingSlipHandoverDate: '',
     billingSlipReceiver: accountingLead,
     remarks: '',
   });
 
+  const isScanWaiting = (t: BillingTracker) => Boolean(t.billingSlipScanReceived);
   const isReceived = (t: BillingTracker) =>
-    Boolean(t.hasBillingSlipReceived) || t.status !== 'awaiting';
+    !t.billingSlipScanReceived && (Boolean(t.hasBillingSlipReceived) || t.status !== 'awaiting');
 
   const filtered = useMemo(() => {
     return trackers.filter((t) => {
       if (statusFilter !== 'all' && t.status !== statusFilter) return false;
-      if (docFilter === 'not_received' && isReceived(t)) return false;
+      if (
+        docFilter === 'not_received' &&
+        (isReceived(t) || isScanWaiting(t) || t.billingSlipHandedOver)
+      ) {
+        return false;
+      }
+      if (docFilter === 'scan_waiting' && !isScanWaiting(t)) return false;
       if (docFilter === 'received_pending_send' && (!isReceived(t) || t.billingSlipHandedOver)) {
         return false;
       }
@@ -139,12 +155,14 @@ export const BillingTrackerView: React.FC<BillingTrackerViewProps> = ({
   const summary = useMemo(() => {
     const forecastTotal = roundMoney(trackers.reduce((s, t) => s + t.forecastAmount, 0));
     const actualTotal = roundMoney(trackers.reduce((s, t) => s + t.actualAmount, 0));
+    const scanWaitingCount = trackers.filter((t) => Boolean(t.billingSlipScanReceived)).length;
     const receivedCount = trackers.filter(
-      (t) => Boolean(t.hasBillingSlipReceived) || t.status !== 'awaiting'
+      (t) => !t.billingSlipScanReceived && (Boolean(t.hasBillingSlipReceived) || t.status !== 'awaiting')
     ).length;
     const handedOverCount = trackers.filter((t) => Boolean(t.billingSlipHandedOver)).length;
     const pendingHandoverCount = trackers.filter(
       (t) =>
+        !t.billingSlipScanReceived &&
         (Boolean(t.hasBillingSlipReceived) || t.status !== 'awaiting') &&
         !t.billingSlipHandedOver
     ).length;
@@ -158,6 +176,7 @@ export const BillingTrackerView: React.FC<BillingTrackerViewProps> = ({
     return {
       forecastTotal,
       actualTotal,
+      scanWaitingCount,
       receivedCount,
       handedOverCount,
       pendingHandoverCount,
@@ -220,6 +239,7 @@ export const BillingTrackerView: React.FC<BillingTrackerViewProps> = ({
         billingSlipNo: '',
         actualAmount: 0,
         hasBillingSlipReceived: false,
+        billingSlipScanReceived: false,
         billingSlipHandedOver: false,
         billingSlipHandoverDate: '',
         billingSlipReceiver: '',
@@ -287,6 +307,7 @@ export const BillingTrackerView: React.FC<BillingTrackerViewProps> = ({
           billingSlipNo: editingTracker.billingSlipNo,
           actualAmount: editingTracker.actualAmount,
           hasBillingSlipReceived: Boolean(editingTracker.hasBillingSlipReceived),
+          billingSlipScanReceived: Boolean(editingTracker.billingSlipScanReceived),
           billingSlipHandedOver: Boolean(editingTracker.billingSlipHandedOver),
           billingSlipHandoverDate: editingTracker.billingSlipHandoverDate || '',
           billingSlipReceiver: editingTracker.billingSlipReceiver || '',
@@ -307,6 +328,7 @@ export const BillingTrackerView: React.FC<BillingTrackerViewProps> = ({
           billingSlipNo: '',
           actualAmount: 0,
           hasBillingSlipReceived: false,
+          billingSlipScanReceived: false,
           billingSlipHandedOver: false,
           billingSlipHandoverDate: '',
           billingSlipReceiver: '',
@@ -323,11 +345,13 @@ export const BillingTrackerView: React.FC<BillingTrackerViewProps> = ({
 
   const openRecordModal = (t: BillingTracker) => {
     setRecordingTracker(t);
+    const scanWaiting = Boolean(t.billingSlipScanReceived);
     setActualForm({
       actualBillingDate: t.actualBillingDate || getCurrentThaiDateStr(),
       billingSlipNo: t.billingSlipNo || '',
       actualAmount: t.actualAmount > 0 ? String(t.actualAmount) : String(t.forecastAmount),
-      hasBillingSlipReceived: true,
+      hasBillingSlipReceived: scanWaiting ? false : true,
+      billingSlipScanReceived: scanWaiting,
       billingSlipHandedOver: Boolean(t.billingSlipHandedOver),
       billingSlipHandoverDate:
         t.billingSlipHandoverDate || (t.billingSlipHandedOver ? getCurrentThaiDateStr() : ''),
@@ -349,11 +373,13 @@ export const BillingTrackerView: React.FC<BillingTrackerViewProps> = ({
       );
       const handedOver = Boolean(actualForm.billingSlipHandedOver);
       const received = handedOver || Boolean(actualForm.hasBillingSlipReceived);
+      const scanWaiting = handedOver || received ? false : Boolean(actualForm.billingSlipScanReceived);
       await onRecordActual(recordingTracker.id, {
         actualBillingDate: actualForm.actualBillingDate,
         billingSlipNo: actualForm.billingSlipNo,
         actualAmount: actualNum,
         hasBillingSlipReceived: received,
+        billingSlipScanReceived: scanWaiting,
         billingSlipHandedOver: handedOver,
         billingSlipHandoverDate: handedOver
           ? actualForm.billingSlipHandoverDate || getCurrentThaiDateStr()
@@ -370,19 +396,31 @@ export const BillingTrackerView: React.FC<BillingTrackerViewProps> = ({
 
   const handleToggleBillingDoc = async (
     t: BillingTracker,
-    field: 'received' | 'handedOver'
+    field: 'received' | 'scan' | 'handedOver'
   ) => {
     if (!onToggleDocFlags) return;
     const currentReceived = isReceived(t);
+    const currentScan = isScanWaiting(t);
     const currentHanded = Boolean(t.billingSlipHandedOver);
     let nextReceived = currentReceived;
+    let nextScan = currentScan;
     let nextHanded = currentHanded;
     let nextDate = t.billingSlipHandoverDate || '';
     let nextReceiver = t.billingSlipReceiver || '';
 
-    if (field === 'received') {
+    if (field === 'scan') {
+      nextScan = !currentScan;
+      if (nextScan) {
+        nextReceived = false;
+        nextHanded = false;
+        nextDate = '';
+        nextReceiver = '';
+      }
+    } else if (field === 'received') {
       nextReceived = !currentReceived;
-      if (!nextReceived) {
+      if (nextReceived) {
+        nextScan = false;
+      } else {
         nextHanded = false;
         nextDate = '';
         nextReceiver = '';
@@ -391,6 +429,7 @@ export const BillingTrackerView: React.FC<BillingTrackerViewProps> = ({
       nextHanded = !currentHanded;
       if (nextHanded) {
         nextReceived = true;
+        nextScan = false;
         nextDate = nextDate || getCurrentThaiDateStr();
         nextReceiver = nextReceiver || accountingLead;
       } else {
@@ -401,6 +440,7 @@ export const BillingTrackerView: React.FC<BillingTrackerViewProps> = ({
 
     await onToggleDocFlags(t.id, {
       hasBillingSlipReceived: nextReceived,
+      billingSlipScanReceived: nextScan,
       billingSlipHandedOver: nextHanded,
       billingSlipHandoverDate: nextDate,
       billingSlipReceiver: nextReceiver,
@@ -469,8 +509,11 @@ export const BillingTrackerView: React.FC<BillingTrackerViewProps> = ({
             รับแล้ว {summary.receivedCount} · ส่งบัญชีแล้ว{' '}
             <strong className="font-semibold text-emerald-700">{summary.handedOverCount}</strong>{' '}
             ราย
+            {summary.scanWaitingCount > 0 && (
+              <span className="text-amber-700"> · สแกนรอตัวจริง {summary.scanWaitingCount}</span>
+            )}
             {summary.pendingHandoverCount > 0 && (
-              <span className="text-amber-700"> (รอส่ง {summary.pendingHandoverCount})</span>
+              <span className="text-slate-600"> (รอส่ง {summary.pendingHandoverCount})</span>
             )}
           </p>
         </div>
@@ -571,6 +614,7 @@ export const BillingTrackerView: React.FC<BillingTrackerViewProps> = ({
             [
               ['all', 'เอกสาร: ทั้งหมด'],
               ['not_received', 'ยังไม่รับวางบิล'],
+              ['scan_waiting', 'ไฟล์สแกน รอตัวจริง'],
               ['received_pending_send', 'รับแล้ว รอส่งบัญชี'],
               ['handed_over', 'ส่งมอบบัญชีแล้ว'],
             ] as [DocStageFilter, string][]
@@ -629,6 +673,7 @@ export const BillingTrackerView: React.FC<BillingTrackerViewProps> = ({
                       : roundMoney(t.actualAmount - t.forecastAmount);
                   const meta = BILLING_STATUS_META[t.status];
                   const received = isReceived(t);
+                  const scanWaiting = isScanWaiting(t);
                   const handedOver = Boolean(t.billingSlipHandedOver);
                   return (
                     <tr key={t.id} className="hover:bg-slate-50/70">
@@ -683,7 +728,7 @@ export const BillingTrackerView: React.FC<BillingTrackerViewProps> = ({
                           : `${diff > 0 ? '+' : ''}${formatMoney(diff)}`}
                       </td>
                       <td className="py-3 px-2 whitespace-nowrap">
-                        <div className="space-y-1 text-[11px]">
+                        <div className="space-y-1.5 text-[11px]">
                           <label className="flex items-center gap-1.5 cursor-pointer text-slate-700">
                             <input
                               type="checkbox"
@@ -712,6 +757,21 @@ export const BillingTrackerView: React.FC<BillingTrackerViewProps> = ({
                               ส่งบัญชีแล้ว
                             </span>
                           </label>
+                          {(!handedOver || scanWaiting) && (
+                            <button
+                              type="button"
+                              disabled={!onToggleDocFlags}
+                              onClick={() => handleToggleBillingDoc(t, 'scan')}
+                              className={`inline-flex items-center gap-1 px-2 py-0.5 text-[10px] font-medium rounded border transition-colors cursor-pointer disabled:opacity-50 ${
+                                scanWaiting
+                                  ? 'bg-amber-50 border-amber-400 text-amber-800 hover:bg-amber-100'
+                                  : 'bg-white border-slate-300 text-slate-600 hover:border-amber-400 hover:bg-amber-50/60 hover:text-amber-800'
+                              }`}
+                            >
+                              <ScanLine className="w-3 h-3 shrink-0" />
+                              {scanWaiting ? 'ได้รับไฟล์สแกน · รอตัวจริง' : 'ได้รับไฟล์สแกน รอตัวจริง'}
+                            </button>
+                          )}
                           {handedOver && (t.billingSlipHandoverDate || t.billingSlipReceiver) && (
                             <div className="text-[10px] text-slate-500 font-mono pl-5">
                               {t.billingSlipHandoverDate || ''}
@@ -994,13 +1054,14 @@ export const BillingTrackerView: React.FC<BillingTrackerViewProps> = ({
                         setActualForm((f) => ({
                           ...f,
                           hasBillingSlipReceived: checked,
+                          billingSlipScanReceived: checked ? false : f.billingSlipScanReceived,
                           billingSlipHandedOver: checked ? f.billingSlipHandedOver : false,
                           billingSlipHandoverDate: checked ? f.billingSlipHandoverDate : '',
                         }));
                       }}
                       className="rounded border-slate-300 text-[#1e3a5f] w-4 h-4"
                     />
-                    <span>จัดซื้อรับใบวางบิลแล้ว</span>
+                    <span>จัดซื้อรับใบวางบิลแล้ว (ตัวจริง)</span>
                   </label>
                   <label className="inline-flex items-center gap-2 cursor-pointer text-slate-700">
                     <input
@@ -1011,6 +1072,7 @@ export const BillingTrackerView: React.FC<BillingTrackerViewProps> = ({
                         setActualForm((f) => ({
                           ...f,
                           hasBillingSlipReceived: checked ? true : f.hasBillingSlipReceived,
+                          billingSlipScanReceived: checked ? false : f.billingSlipScanReceived,
                           billingSlipHandedOver: checked,
                           billingSlipHandoverDate: checked
                             ? f.billingSlipHandoverDate || getCurrentThaiDateStr()
@@ -1024,6 +1086,33 @@ export const BillingTrackerView: React.FC<BillingTrackerViewProps> = ({
                     />
                     <span>ส่งมอบใบวางบิลให้บัญชีแล้ว</span>
                   </label>
+                </div>
+                <div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setActualForm((f) => {
+                        const nextScan = !f.billingSlipScanReceived;
+                        return {
+                          ...f,
+                          billingSlipScanReceived: nextScan,
+                          hasBillingSlipReceived: nextScan ? false : f.hasBillingSlipReceived,
+                          billingSlipHandedOver: nextScan ? false : f.billingSlipHandedOver,
+                          billingSlipHandoverDate: nextScan ? '' : f.billingSlipHandoverDate,
+                        };
+                      })
+                    }
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-[11px] font-medium rounded-md border transition-colors cursor-pointer ${
+                      actualForm.billingSlipScanReceived
+                        ? 'bg-amber-50 border-amber-400 text-amber-800 hover:bg-amber-100'
+                        : 'bg-white border-slate-300 text-slate-700 hover:border-amber-400 hover:bg-amber-50/60 hover:text-amber-800'
+                    }`}
+                  >
+                    <ScanLine className="w-3.5 h-3.5 shrink-0" />
+                    {actualForm.billingSlipScanReceived
+                      ? 'ได้รับไฟล์สแกนแล้ว · รอเอกสารตัวจริง'
+                      : 'กดระบุว่าได้รับไฟล์สแกน รอตัวจริง'}
+                  </button>
                 </div>
                 {actualForm.billingSlipHandedOver && (
                   <div className="grid grid-cols-2 gap-2.5 pt-1">

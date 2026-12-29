@@ -100,6 +100,7 @@ export interface BillingTracker {
   billingSlipNo: string;
   actualAmount: number;
   hasBillingSlipReceived?: boolean;
+  billingSlipScanReceived?: boolean;
   billingSlipHandedOver?: boolean;
   billingSlipHandoverDate?: string;
   billingSlipReceiver?: string;
