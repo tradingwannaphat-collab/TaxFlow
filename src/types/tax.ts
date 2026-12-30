@@ -108,6 +108,7 @@ export interface BillingTracker {
   selectedInvoiceIds?: string[];
   carryOverInvoiceCount?: number;
   carryOverAmount?: number;
+  hasVat?: boolean;
   status: BillingStatus;
   invoiceRefNote: string;
   remarks: string;

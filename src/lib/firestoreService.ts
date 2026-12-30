@@ -752,6 +752,7 @@ function sanitizeBillingCore(
     selectedInvoiceIds: sanitizeSelectedInvoiceIds(data.selectedInvoiceIds),
     carryOverInvoiceCount: Math.min(500, Math.max(0, Math.round(Number(data.carryOverInvoiceCount) || 0))),
     carryOverAmount: roundMoney(data.carryOverAmount || 0),
+    hasVat: data.hasVat !== false,
     status: data.status,
     invoiceRefNote: clipStr(data.invoiceRefNote, FIELD_LIMITS.invoiceRefNote),
     remarks: clipStr(data.remarks, FIELD_LIMITS.remarks),
@@ -936,6 +937,7 @@ export async function updateBillingFull(
         Math.max(0, Math.round(Number(patch.carryOverInvoiceCount) || 0))
       ),
       carryOverAmount: roundMoney(patch.carryOverAmount || 0),
+      hasVat: patch.hasVat !== false,
       status: patch.status,
       invoiceRefNote: clipStr(patch.invoiceRefNote, FIELD_LIMITS.invoiceRefNote),
       remarks: clipStr(patch.remarks, FIELD_LIMITS.remarks),
@@ -1026,6 +1028,7 @@ export async function bulkUpdateBillingTrackers(
             Math.max(0, Math.round(Number(u.patch.carryOverInvoiceCount) || 0))
           ),
           carryOverAmount: roundMoney(u.patch.carryOverAmount || 0),
+          hasVat: u.patch.hasVat !== false,
           status: u.patch.status,
           invoiceRefNote: clipStr(u.patch.invoiceRefNote, FIELD_LIMITS.invoiceRefNote),
           remarks: clipStr(u.patch.remarks, FIELD_LIMITS.remarks),
@@ -1267,6 +1270,23 @@ export async function deleteSupplierPayment(id: string): Promise<void> {
     await deleteDoc(doc(db, 'supplierPayments', id));
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function bulkDeleteSupplierPayments(ids: string[]): Promise<number> {
+  if (ids.length === 0) return 0;
+  try {
+    for (let i = 0; i < ids.length; i += BATCH_CHUNK) {
+      const slice = ids.slice(i, i + BATCH_CHUNK);
+      const batch = writeBatch(db);
+      for (const id of slice) {
+        batch.delete(doc(db, 'supplierPayments', id));
+      }
+      await batch.commit();
+    }
+    return ids.length;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, 'supplierPayments');
   }
 }
 

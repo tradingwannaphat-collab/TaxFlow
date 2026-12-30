@@ -396,6 +396,7 @@ service cloud.firestore {
           'selectedInvoiceIds',
           'carryOverInvoiceCount',
           'carryOverAmount',
+          'hasVat',
           'status',
           'invoiceRefNote',
           'remarks',
@@ -425,6 +426,7 @@ service cloud.firestore {
         && (!('selectedInvoiceIds' in data) || isValidSelectedInvoiceIds(data.selectedInvoiceIds))
         && (!('carryOverInvoiceCount' in data) || (data.carryOverInvoiceCount is int && data.carryOverInvoiceCount >= 0 && data.carryOverInvoiceCount <= 500))
         && (!('carryOverAmount' in data) || isValidAmount(data.carryOverAmount))
+        && (!('hasVat' in data) || data.hasVat is bool)
         && data.status in ['awaiting', 'matched', 'over', 'under', 'partial']
         && isBoundedString(data.invoiceRefNote, 0, 200)
         && isBoundedString(data.remarks, 0, 300)
@@ -874,6 +876,7 @@ service cloud.firestore {
             'selectedInvoiceIds',
             'carryOverInvoiceCount',
             'carryOverAmount',
+            'hasVat',
             'status',
             'invoiceRefNote',
             'remarks',

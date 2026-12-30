@@ -119,7 +119,8 @@ type DocStageFilter =
   | 'not_received'
   | 'scan_waiting'
   | 'received_pending_send'
-  | 'handed_over';
+  | 'handed_over'
+  | 'non_vat';
 
 const CREDIT_TERM_PRESETS: { value: number; label: string }[] = [
   { value: 0, label: 'เงินสด' },
@@ -183,6 +184,7 @@ export const BillingTrackerView: React.FC<BillingTrackerViewProps> = ({
     creditTermDays: '30',
     expectedBillingDate: '',
     forecastAmount: '',
+    hasVat: true,
     invoiceRefNote: '',
     remarks: '',
   });
@@ -220,6 +222,7 @@ export const BillingTrackerView: React.FC<BillingTrackerViewProps> = ({
         return false;
       }
       if (docFilter === 'handed_over' && !t.billingSlipHandedOver) return false;
+      if (docFilter === 'non_vat' && t.hasVat !== false) return false;
       if (!q) return true;
       return (
         t.vendorName.toLowerCase().includes(q) ||
@@ -257,8 +260,18 @@ export const BillingTrackerView: React.FC<BillingTrackerViewProps> = ({
       0
     );
     const selectedModeCount = trackers.filter((t) => t.billingMode === 'selected').length;
+    const vatForecastTotal = roundMoney(
+      trackers.filter((t) => t.hasVat !== false).reduce((s, t) => s + t.forecastAmount, 0)
+    );
+    const nonVatItems = trackers.filter((t) => t.hasVat === false);
+    const nonVatForecastTotal = roundMoney(
+      nonVatItems.reduce((s, t) => s + t.forecastAmount, 0)
+    );
     return {
       forecastTotal,
+      vatForecastTotal,
+      nonVatForecastTotal,
+      nonVatCount: nonVatItems.length,
       actualTotal,
       scanWaitingCount,
       receivedCount,
@@ -323,7 +336,10 @@ export const BillingTrackerView: React.FC<BillingTrackerViewProps> = ({
     const [yr, mo] = period.split('-');
     const trackerByKey = new Map<string, BillingTracker>();
     for (const t of trackers) {
-      trackerByKey.set(makeVendorKey(t.vendorTaxId, t.vendorName), t);
+      if (t.hasVat === false) continue; // Non-VAT items do not come from the Input Tax Report
+      if (!trackerByKey.has(makeVendorKey(t.vendorTaxId, t.vendorName))) {
+        trackerByKey.set(makeVendorKey(t.vendorTaxId, t.vendorName), t);
+      }
     }
 
     const creates: Omit<BillingTracker, 'id' | 'createdAt' | 'updatedAt'>[] = [];
@@ -356,6 +372,7 @@ export const BillingTrackerView: React.FC<BillingTrackerViewProps> = ({
           selectedInvoiceIds: [],
           carryOverInvoiceCount: 0,
           carryOverAmount: 0,
+          hasVat: true,
           status: 'awaiting' as BillingStatus,
           invoiceRefNote: nextRefNote,
           remarks: 'ดึงยอดคาดการณ์จากรายงานภาษีซื้ออัตโนมัติ',
@@ -389,6 +406,7 @@ export const BillingTrackerView: React.FC<BillingTrackerViewProps> = ({
               selectedInvoiceIds: existing.selectedInvoiceIds || [],
               carryOverInvoiceCount: existing.carryOverInvoiceCount || 0,
               carryOverAmount: existing.carryOverAmount || 0,
+              hasVat: true,
               status: nextStatus,
               invoiceRefNote: nextRefNote,
               remarks: existing.remarks,
@@ -400,6 +418,7 @@ export const BillingTrackerView: React.FC<BillingTrackerViewProps> = ({
 
     const staleAutoIds = trackers
       .filter((t) => {
+        if (t.hasVat === false) return false;
         if (t.billingMode === 'selected') return false;
         const key = makeVendorKey(t.vendorTaxId, t.vendorName);
         if (invoiceGroups.has(key)) return false;
@@ -465,6 +484,7 @@ export const BillingTrackerView: React.FC<BillingTrackerViewProps> = ({
       creditTermDays: '30',
       expectedBillingDate: `28/${mo || '12'}/${yr || '2569'}`,
       forecastAmount: '',
+      hasVat: true,
       invoiceRefNote: '',
       remarks: '',
     });
@@ -479,6 +499,7 @@ export const BillingTrackerView: React.FC<BillingTrackerViewProps> = ({
       creditTermDays: String(t.creditTermDays),
       expectedBillingDate: t.expectedBillingDate,
       forecastAmount: String(t.forecastAmount),
+      hasVat: t.hasVat !== false,
       invoiceRefNote: t.invoiceRefNote,
       remarks: t.remarks,
     });
@@ -516,6 +537,7 @@ export const BillingTrackerView: React.FC<BillingTrackerViewProps> = ({
           selectedInvoiceIds: editingTracker.selectedInvoiceIds || [],
           carryOverInvoiceCount: editingTracker.carryOverInvoiceCount || 0,
           carryOverAmount: editingTracker.carryOverAmount || 0,
+          hasVat: forecastForm.hasVat,
           status: nextStatus,
           invoiceRefNote: forecastForm.invoiceRefNote,
           remarks: forecastForm.remarks,
@@ -541,6 +563,7 @@ export const BillingTrackerView: React.FC<BillingTrackerViewProps> = ({
           selectedInvoiceIds: [],
           carryOverInvoiceCount: 0,
           carryOverAmount: 0,
+          hasVat: forecastForm.hasVat,
           status: 'awaiting',
           invoiceRefNote: forecastForm.invoiceRefNote,
           remarks: forecastForm.remarks,
@@ -877,6 +900,14 @@ export const BillingTrackerView: React.FC<BillingTrackerViewProps> = ({
           </p>
           <p className="mt-1.5 text-xs text-slate-500 tabular-nums">
             ทั้งหมด {trackers.length} ผู้ขาย
+            {summary.nonVatCount > 0 && (
+              <span className="block mt-0.5 text-[11px]">
+                มี VAT {formatMoney(summary.vatForecastTotal)} ·{' '}
+                <span className="text-amber-700">
+                  ไม่มี VAT {formatMoney(summary.nonVatForecastTotal)} ({summary.nonVatCount})
+                </span>
+              </span>
+            )}
             {summary.selectedModeCount > 0 && (
               <span className="text-[#1e3a5f]">
                 {' '}· เลือกวางบิล {summary.selectedModeCount} ราย
@@ -1034,6 +1065,7 @@ export const BillingTrackerView: React.FC<BillingTrackerViewProps> = ({
                 ['scan_waiting', 'ไฟล์สแกน รอตัวจริง'],
                 ['received_pending_send', 'รับแล้ว รอส่งบัญชี'],
                 ['handed_over', 'ส่งมอบบัญชีแล้ว'],
+                ['non_vat', 'ไม่มี VAT'],
               ] as [DocStageFilter, string][]
             ).map(([key, label]) => (
               <button
@@ -1124,6 +1156,7 @@ export const BillingTrackerView: React.FC<BillingTrackerViewProps> = ({
                                   selectedInvoiceIds: t.selectedInvoiceIds || [],
                                   carryOverInvoiceCount: t.carryOverInvoiceCount || 0,
                                   carryOverAmount: t.carryOverAmount || 0,
+                                  hasVat: t.hasVat !== false,
                                   status: t.status,
                                   invoiceRefNote: t.invoiceRefNote,
                                   remarks: t.remarks,
@@ -1148,6 +1181,49 @@ export const BillingTrackerView: React.FC<BillingTrackerViewProps> = ({
                               </option>
                             )}
                           </select>
+                          <span className="text-slate-300">·</span>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              const nextHasVat = t.hasVat === false;
+                              try {
+                                await onUpdateFull(t.id, {
+                                  vendorName: t.vendorName,
+                                  vendorTaxId: t.vendorTaxId,
+                                  creditTermDays: t.creditTermDays,
+                                  expectedBillingDate: t.expectedBillingDate,
+                                  forecastAmount: t.forecastAmount,
+                                  actualBillingDate: t.actualBillingDate,
+                                  billingSlipNo: t.billingSlipNo,
+                                  actualAmount: t.actualAmount,
+                                  hasBillingSlipReceived: Boolean(t.hasBillingSlipReceived),
+                                  billingSlipScanReceived: Boolean(t.billingSlipScanReceived),
+                                  billingSlipHandedOver: Boolean(t.billingSlipHandedOver),
+                                  billingSlipHandoverDate: t.billingSlipHandoverDate || '',
+                                  billingSlipReceiver: t.billingSlipReceiver || '',
+                                  billingMode: t.billingMode || 'all',
+                                  selectedInvoiceIds: t.selectedInvoiceIds || [],
+                                  carryOverInvoiceCount: t.carryOverInvoiceCount || 0,
+                                  carryOverAmount: t.carryOverAmount || 0,
+                                  hasVat: nextHasVat,
+                                  status: t.status,
+                                  invoiceRefNote: t.invoiceRefNote,
+                                  remarks: t.remarks,
+                                });
+                              } catch (err) {
+                                console.error('Failed to toggle VAT type:', err);
+                                onError?.('เปลี่ยนประเภทภาษีไม่สำเร็จ กรุณาลองใหม่อีกครั้ง');
+                              }
+                            }}
+                            title="คลิกเพื่อสลับระหว่าง มี VAT กับ ไม่มี VAT (ไม่นำไปเทียบกับรายงานภาษีซื้อ)"
+                            className={`font-sans text-[11px] hover:underline cursor-pointer ${
+                              t.hasVat === false
+                                ? 'text-amber-700 font-medium'
+                                : 'text-slate-500 hover:text-slate-800'
+                            }`}
+                          >
+                            {t.hasVat === false ? 'ไม่มี VAT' : 'มี VAT'}
+                          </button>
                         </div>
                         {t.invoiceRefNote && (
                           <div className="text-[11px] text-slate-500 font-mono truncate">
@@ -1425,7 +1501,9 @@ export const BillingTrackerView: React.FC<BillingTrackerViewProps> = ({
                   />
                 </div>
                 <div>
-                  <label className="block font-medium text-slate-700 mb-1">ยอดคาดการณ์รวม VAT (บ.) *</label>
+                  <label className="block font-medium text-slate-700 mb-1">
+                    {forecastForm.hasVat ? 'ยอดคาดการณ์รวม VAT (บ.) *' : 'ยอดคาดการณ์ (ไม่มี VAT) (บ.) *'}
+                  </label>
                   <input
                     type="number"
                     step="0.01"
@@ -1438,6 +1516,22 @@ export const BillingTrackerView: React.FC<BillingTrackerViewProps> = ({
                   />
                 </div>
               </div>
+              <label className="flex items-start gap-2.5 p-3 bg-slate-50 border border-slate-200 rounded-lg cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={!forecastForm.hasVat}
+                  onChange={(e) =>
+                    setForecastForm((f) => ({ ...f, hasVat: !e.target.checked }))
+                  }
+                  className="mt-0.5 rounded border-slate-300 text-amber-600"
+                />
+                <div className="text-xs leading-relaxed">
+                  <span className="font-medium text-slate-900">รายการนี้ไม่มีภาษีมูลค่าเพิ่ม (ไม่มี VAT)</span>
+                  <p className="text-[11px] text-slate-500 mt-0.5">
+                    ระบบจะไม่นำไปนับรวมเทียบกับรายงานภาษีซื้อ (ภ.พ.30) และจะไม่ถูกลบเมื่ออัปเดตยอดจากภาษีซื้อ แต่จะนับรวมในยอดรอจ่ายเงินให้ครบ
+                  </p>
+                </div>
+              </label>
               <div>
                 <label className="block font-medium text-slate-700 mb-1">อ้างอิงเลขที่ใบกำกับ / PO</label>
                 <input

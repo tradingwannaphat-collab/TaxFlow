@@ -40,6 +40,7 @@ import {
   bulkCreateInvoices,
   bulkCreateSupplierPayments,
   bulkDeleteBillingTrackers,
+  bulkDeleteSupplierPayments,
   bulkUpdateBillingTrackers,
   bulkUpdateInvoices,
   bulkUpdateSupplierPayments,
@@ -821,6 +822,7 @@ function WorkspaceApp({ user }: { user: User }) {
 
           {activeTab === 'overview' && (
             <OverviewView
+              ownerId={uid}
               period={activePeriod}
               invoices={companyInvoices}
               batches={companyBatches}
@@ -829,6 +831,33 @@ function WorkspaceApp({ user }: { user: User }) {
               docIssues={companyDocIssues}
               loading={loadingData}
               onNavigate={(tab) => setActiveTab(tab)}
+              onReconcileAll={async (plan) => {
+                await Promise.all([
+                  plan.billingCreates.length > 0
+                    ? bulkCreateBillingTrackers(
+                        plan.billingCreates.map((it) => ({ ...it, companyId: activeCompany.id }))
+                      )
+                    : Promise.resolve(0),
+                  plan.billingUpdates.length > 0
+                    ? bulkUpdateBillingTrackers(plan.billingUpdates)
+                    : Promise.resolve(0),
+                  plan.billingDeleteIds.length > 0
+                    ? bulkDeleteBillingTrackers(plan.billingDeleteIds)
+                    : Promise.resolve(0),
+                  plan.paymentCreates.length > 0
+                    ? bulkCreateSupplierPayments(
+                        plan.paymentCreates.map((it) => ({ ...it, companyId: activeCompany.id }))
+                      )
+                    : Promise.resolve(0),
+                  plan.paymentUpdates.length > 0
+                    ? bulkUpdateSupplierPayments(plan.paymentUpdates)
+                    : Promise.resolve(0),
+                  plan.paymentDeleteIds.length > 0
+                    ? bulkDeleteSupplierPayments(plan.paymentDeleteIds)
+                    : Promise.resolve(0),
+                ]);
+                showToast('ซิงก์ยอดหน้าวางบิลและสรุปการจ่ายเงินเรียบร้อยแล้ว');
+              }}
               onLoadSample={handleLoadSample}
               seeding={seeding}
             />
@@ -1117,8 +1146,8 @@ function WorkspaceApp({ user }: { user: User }) {
                 );
                 showToast(`ดึงยอดรอจ่ายใหม่ ${count} รายการ`);
               }}
-              onSyncUpdatePending={async (creates, updates) => {
-                const [added, updated] = await Promise.all([
+              onSyncUpdatePending={async (creates, updates, deleteIds = []) => {
+                const [added, updated, deleted] = await Promise.all([
                   creates.length > 0
                     ? bulkCreateSupplierPayments(
                         creates.map((it) => ({ ...it, companyId: activeCompany.id }))
@@ -1127,10 +1156,14 @@ function WorkspaceApp({ user }: { user: User }) {
                   updates.length > 0
                     ? bulkUpdateSupplierPayments(updates)
                     : Promise.resolve(0),
+                  deleteIds.length > 0
+                    ? bulkDeleteSupplierPayments(deleteIds)
+                    : Promise.resolve(0),
                 ]);
                 const parts: string[] = [];
                 if (added > 0) parts.push(`เพิ่มใหม่ ${added}`);
                 if (updated > 0) parts.push(`อัปเดตยอดรอจ่าย ${updated}`);
+                if (deleted > 0) parts.push(`ลบรายการเก่า ${deleted}`);
                 showToast(
                   parts.length > 0
                     ? `ซิงก์ยอดรอจ่ายแล้ว (${parts.join(' · ')} รายการ)`

@@ -876,7 +876,11 @@ export const TaxVerificationView: React.FC<TaxVerificationViewProps> = ({
                 พบไฟล์รายงานภาษีซื้อ ธ.ค. 2569 ที่แนบไว้ ({ATTACHED_DEC_2569_COUNT} รายการ)
               </p>
               <p className="text-slate-500 mt-0.5 tabular-nums">
-                ยอดก่อนภาษี 4,234,636.15 · VAT 296,424.58 · รวมสุทธิ 4,531,060.73 บ.
+                ไฟล์แนบ: ก่อนภาษี 4,234,636.15 · VAT 296,424.58 · รวมสุทธิ 4,531,060.73 บ.
+                {' · '}
+                <span className="text-amber-800 font-medium">
+                  ยอดในระบบตอนนี้: {invoices.length} รายการ ({formatMoney(allTotals.total)} บ.)
+                </span>
                 {workspaceLabel ? ` · พื้นที่: ${workspaceLabel}` : ''}
               </p>
             </div>

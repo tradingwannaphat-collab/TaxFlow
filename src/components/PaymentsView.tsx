@@ -9,6 +9,7 @@ import {
   YAxis,
 } from 'recharts';
 import {
+  AlertTriangle,
   CheckCircle2,
   Download,
   Pencil,
@@ -44,6 +45,7 @@ import {
   exportPaymentSummaryExcel,
   parsePaymentExcelFile,
 } from '../lib/excel';
+import { buildReconciliationPlan } from '../lib/reconcile';
 
 interface PaymentsViewProps {
   ownerId: string;
@@ -63,7 +65,8 @@ interface PaymentsViewProps {
     updates: {
       id: string;
       patch: Omit<SupplierPayment, 'id' | 'ownerId' | 'period' | 'createdAt' | 'updatedAt'>;
-    }[]
+    }[],
+    deleteIds?: string[]
   ) => Promise<void>;
   onBulkImportDelta: (
     creates: Omit<SupplierPayment, 'id' | 'createdAt' | 'updatedAt'>[],
@@ -285,134 +288,29 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({
     }
   };
 
+  const paymentSyncPlan = useMemo(
+    () =>
+      buildReconciliationPlan({
+        ownerId,
+        period,
+        invoices,
+        billings,
+        payments,
+      }),
+    [ownerId, period, invoices, billings, payments]
+  );
+
   const handleSyncFromSources = async () => {
     setSyncing(true);
     try {
-      const paymentByKey = new Map<string, SupplierPayment>();
-      for (const p of payments) {
-        const key = p.vendorTaxId.replace(/\D/g, '') || p.vendorName.trim().toLowerCase();
-        if (!paymentByKey.has(key)) paymentByKey.set(key, p);
-      }
-      const existingKeys = new Set(paymentByKey.keys());
-      const toCreate: Omit<SupplierPayment, 'id' | 'createdAt' | 'updatedAt'>[] = [];
-      const toUpdate: {
-        id: string;
-        patch: Omit<SupplierPayment, 'id' | 'ownerId' | 'period' | 'createdAt' | 'updatedAt'>;
-      }[] = [];
-      const [yr, mo] = period.split('-');
-      const fallbackDue = `30/${mo || '12'}/${yr || '2569'}`;
-
-      if (billings.length > 0) {
-        for (const b of billings) {
-          const key = b.vendorTaxId.replace(/\D/g, '') || b.vendorName.trim().toLowerCase();
-          const amt = b.actualAmount > 0 ? b.actualAmount : b.forecastAmount;
-          const refNote = b.billingSlipNo || b.invoiceRefNote;
-          const existing = paymentByKey.get(key);
-          if (existing) {
-            // Only update strictly unpaid pending rows; never overwrite paid/partial/cancelled entries.
-            if (
-              onSyncUpdatePending &&
-              existing.status === 'pending' &&
-              !existing.paymentDate.trim() &&
-              (Math.abs(roundMoney(existing.grossAmount) - roundMoney(amt)) > 0.01 ||
-                existing.invoiceRef !== refNote)
-            ) {
-              const nextNet = roundMoney(amt - (existing.whtAmount || 0));
-              toUpdate.push({
-                id: existing.id,
-                patch: {
-                  vendorName: b.vendorName || existing.vendorName,
-                  vendorTaxId: b.vendorTaxId || existing.vendorTaxId,
-                  invoiceRef: refNote,
-                  dueDate: b.expectedBillingDate || existing.dueDate || fallbackDue,
-                  paymentDate: '',
-                  grossAmount: amt,
-                  whtAmount: existing.whtAmount || 0,
-                  netAmount: Math.max(0, nextNet),
-                  paymentMethod: existing.paymentMethod,
-                  paymentRef: existing.paymentRef,
-                  status: 'pending',
-                  remarks:
-                    b.billingMode === 'selected'
-                      ? `ซิงก์จากวางบิล (เลือก ${(b.selectedInvoiceIds || []).length} ใบ${
-                          (b.carryOverInvoiceCount || 0) > 0
-                            ? ` · ข้ามงวด ${b.carryOverInvoiceCount} ใบ`
-                            : ''
-                        })`
-                      : 'ดึงยอดรอจ่ายจากรายการติดตามวางบิล',
-                },
-              });
-            }
-            continue;
-          }
-          if (existingKeys.has(key)) continue;
-          existingKeys.add(key);
-          toCreate.push({
-            ownerId,
-            period,
-            vendorName: b.vendorName,
-            vendorTaxId: b.vendorTaxId,
-            invoiceRef: refNote,
-            dueDate: b.expectedBillingDate || fallbackDue,
-            paymentDate: '',
-            grossAmount: amt,
-            whtAmount: 0,
-            netAmount: amt,
-            paymentMethod: 'transfer',
-            paymentRef: '',
-            status: 'pending',
-            remarks:
-              b.billingMode === 'selected'
-                ? `ดึงยอดวางบิล (เลือก ${(b.selectedInvoiceIds || []).length} ใบ${
-                    (b.carryOverInvoiceCount || 0) > 0
-                      ? ` · ข้ามงวด ${b.carryOverInvoiceCount} ใบ`
-                      : ''
-                  })`
-                : 'ดึงยอดรอจ่ายจากรายการติดตามวางบิล',
-          });
-        }
-      } else {
-        const grouped = new Map<
-          string,
-          { vendorName: string; vendorTaxId: string; total: number; refs: string[] }
-        >();
-        for (const inv of invoices) {
-          const key = inv.vendorTaxId.replace(/\D/g, '') || inv.vendorName.trim().toLowerCase();
-          if (existingKeys.has(key)) continue;
-          const curr = grouped.get(key) || {
-            vendorName: inv.vendorName,
-            vendorTaxId: inv.vendorTaxId,
-            total: 0,
-            refs: [],
-          };
-          curr.total = roundMoney(curr.total + inv.totalAmount);
-          if (curr.refs.length < 4) curr.refs.push(inv.invoiceNo);
-          grouped.set(key, curr);
-        }
-        for (const g of grouped.values()) {
-          toCreate.push({
-            ownerId,
-            period,
-            vendorName: g.vendorName,
-            vendorTaxId: g.vendorTaxId,
-            invoiceRef: g.refs.join(', '),
-            dueDate: fallbackDue,
-            paymentDate: '',
-            grossAmount: g.total,
-            whtAmount: 0,
-            netAmount: g.total,
-            paymentMethod: 'transfer',
-            paymentRef: '',
-            status: 'pending',
-            remarks: 'ดึงยอดรอจ่ายจากรายงานภาษีซื้อ',
-          });
-        }
-      }
-
       if (onSyncUpdatePending) {
-        await onSyncUpdatePending(toCreate, toUpdate);
-      } else if (toCreate.length > 0) {
-        await onBulkCreate(toCreate);
+        await onSyncUpdatePending(
+          paymentSyncPlan.paymentCreates,
+          paymentSyncPlan.paymentUpdates,
+          paymentSyncPlan.paymentDeleteIds
+        );
+      } else if (paymentSyncPlan.paymentCreates.length > 0) {
+        await onBulkCreate(paymentSyncPlan.paymentCreates);
       }
     } finally {
       setSyncing(false);
@@ -620,6 +518,44 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({
             className="text-red-600 hover:text-red-900"
           >
             <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
+      {!loading && (billings.length > 0 || invoices.length > 0) && paymentSyncPlan.hasPaymentChanges && (
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-4 py-3.5 bg-amber-50/70 border border-amber-300 rounded-lg">
+          <div className="flex items-start gap-2.5 min-w-0">
+            <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+            <div className="text-xs text-amber-950 leading-relaxed min-w-0">
+              <p className="font-semibold">
+                ยอดรอจ่ายยังไม่ตรงกับยอดวางบิลล่าสุด (รวมมี VAT + ไม่มี VAT)
+              </p>
+              <p className="text-amber-900/90 mt-0.5 tabular-nums">
+                {[
+                  paymentSyncPlan.paymentCreates.length > 0
+                    ? `เพิ่มใหม่ ${paymentSyncPlan.paymentCreates.length} ราย`
+                    : '',
+                  paymentSyncPlan.paymentUpdates.length > 0
+                    ? `อัปเดตยอดรอจ่าย ${paymentSyncPlan.paymentUpdates.length} ราย`
+                    : '',
+                  paymentSyncPlan.paymentDeleteIds.length > 0
+                    ? `ลบรายการรอจ่ายเก่า ${paymentSyncPlan.paymentDeleteIds.length} ราย`
+                    : '',
+                ]
+                  .filter(Boolean)
+                  .join(' · ')}{' '}
+                (รายการที่จ่ายแล้วหรือแก้ไขเองจะไม่ถูกลบ)
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            disabled={syncing}
+            onClick={handleSyncFromSources}
+            className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-[#1e3a5f] rounded-lg hover:bg-[#162d4a] disabled:opacity-50 transition-colors whitespace-nowrap shrink-0"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} />
+            {syncing ? 'กำลังซิงก์...' : 'อัปเดตให้ตรงกับวางบิล'}
           </button>
         </div>
       )}

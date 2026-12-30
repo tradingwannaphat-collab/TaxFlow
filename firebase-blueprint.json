@@ -383,6 +383,9 @@
         "carryOverAmount": {
           "type": "number"
         },
+        "hasVat": {
+          "type": "boolean"
+        },
         "status": {
           "type": "string",
           "enum": ["awaiting", "matched", "over", "under", "partial"]

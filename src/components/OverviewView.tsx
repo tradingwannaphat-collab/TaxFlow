@@ -16,8 +16,10 @@ import {
   CheckCircle2,
   ClipboardList,
   FileSpreadsheet,
+  RefreshCw,
   Send,
   Wallet,
+  X,
 } from 'lucide-react';
 import type {
   BillingTracker,
@@ -33,8 +35,10 @@ import {
   getCurrentThaiDateStr,
   getSortableDateKey,
 } from '../lib/audit';
+import { buildReconciliationPlan, type ReconciliationPlan } from '../lib/reconcile';
 
 interface OverviewViewProps {
+  ownerId: string;
   period: string;
   invoices: TaxInvoice[];
   batches: HandoverBatch[];
@@ -43,11 +47,13 @@ interface OverviewViewProps {
   docIssues?: DocIssue[];
   loading: boolean;
   onNavigate: (tab: 'verify' | 'issues' | 'handover' | 'billing' | 'payments') => void;
+  onReconcileAll?: (plan: ReconciliationPlan) => Promise<void>;
   onLoadSample: () => Promise<void>;
   seeding: boolean;
 }
 
 export const OverviewView: React.FC<OverviewViewProps> = ({
+  ownerId,
   period,
   invoices,
   batches,
@@ -56,9 +62,36 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
   docIssues = [],
   loading,
   onNavigate,
+  onReconcileAll,
   onLoadSample,
   seeding,
 }) => {
+  const [showReconcileModal, setShowReconcileModal] = React.useState(false);
+  const [reconciling, setReconciling] = React.useState(false);
+
+  const reconcilePlan = useMemo(
+    () =>
+      buildReconciliationPlan({
+        ownerId,
+        period,
+        invoices,
+        billings,
+        payments,
+      }),
+    [ownerId, period, invoices, billings, payments]
+  );
+
+  const handleConfirmReconcile = async () => {
+    if (!onReconcileAll) return;
+    setReconciling(true);
+    try {
+      await onReconcileAll(reconcilePlan);
+      setShowReconcileModal(false);
+    } finally {
+      setReconciling(false);
+    }
+  };
+
   const stats = useMemo(() => {
     const base = roundMoney(invoices.reduce((s, r) => s + r.baseAmount, 0));
     const vat = roundMoney(invoices.reduce((s, r) => s + r.vatAmount, 0));
@@ -267,6 +300,111 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
           </p>
         </div>
       </div>
+
+      {/* 3-Page Reconciliation Panel separating VAT vs Non-VAT */}
+      {!isEmpty && (
+        <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
+          <div className="px-5 py-3.5 border-b border-slate-200 bg-slate-50/70 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <h2 className="text-sm font-semibold text-slate-900">
+                ตรวจสอบยอดตรงกันระหว่างหน้า (แยกมี VAT / ไม่มี VAT)
+              </h2>
+              <p className="text-xs text-slate-500 mt-0.5">
+                รายงานภาษีซื้อเทียบกับวางบิลส่วนที่มี VAT · สรุปการจ่ายเทียบกับวางบิลรวมทั้งหมด (มี VAT + ไม่มี VAT)
+              </p>
+            </div>
+            {reconcilePlan.isFullyMatched ? (
+              <span className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-700 whitespace-nowrap shrink-0">
+                <CheckCircle2 className="w-4 h-4" />
+                ยอดทั้ง 3 หน้าตรงกันแล้ว
+              </span>
+            ) : onReconcileAll && reconcilePlan.hasAnyChanges ? (
+              <button
+                type="button"
+                onClick={() => setShowReconcileModal(true)}
+                className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-[#1e3a5f] rounded-lg hover:bg-[#162d4a] transition-colors whitespace-nowrap shrink-0"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                ซิงก์ยอดให้ตรงทั้งหมด
+              </button>
+            ) : null}
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-3 divide-y md:divide-y-0 md:divide-x divide-slate-200 text-xs">
+            <button
+              type="button"
+              onClick={() => onNavigate('verify')}
+              className="p-4 text-left hover:bg-slate-50/60 transition-colors"
+            >
+              <p className="text-slate-500">1. ตรวจสอบภาษีซื้อ (เฉพาะมี VAT)</p>
+              <p className="mt-1 text-lg font-semibold font-mono tabular-nums text-slate-900">
+                {formatMoney(reconcilePlan.taxInvoiceTotal)} บ.
+              </p>
+              <p className="mt-0.5 text-[11px] text-slate-500 tabular-nums">
+                {reconcilePlan.taxInvoiceCount} ใบกำกับภาษี (ต้นทางภ.พ.30)
+              </p>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onNavigate('billing')}
+              className="p-4 text-left hover:bg-slate-50/60 transition-colors"
+            >
+              <p className="text-slate-500">2. ติดตามวางบิล (รวมทั้งหมด)</p>
+              <p className="mt-1 text-lg font-semibold font-mono tabular-nums text-slate-900">
+                {formatMoney(reconcilePlan.billingForecastTotal)} บ.
+              </p>
+              <div className="mt-0.5 text-[11px] space-y-0.5 tabular-nums">
+                <p
+                  className={
+                    Math.abs(reconcilePlan.billingVatDiffFromTax) <= 1
+                      ? 'text-emerald-700'
+                      : 'text-amber-700 font-medium'
+                  }
+                >
+                  มี VAT {formatMoney(reconcilePlan.billingVatForecastTotal)}
+                  {Math.abs(reconcilePlan.billingVatDiffFromTax) <= 1
+                    ? ' (ตรงกับภาษีซื้อ)'
+                    : ` (ต่างจากภาษีซื้อ ${reconcilePlan.billingVatDiffFromTax > 0 ? '+' : ''}${formatMoney(reconcilePlan.billingVatDiffFromTax)})`}
+                </p>
+                {reconcilePlan.billingNonVatCount > 0 && (
+                  <p className="text-slate-600">
+                    ไม่มี VAT {formatMoney(reconcilePlan.billingNonVatForecastTotal)} ({reconcilePlan.billingNonVatCount} ราย · ไม่รวมในภาษีซื้อ)
+                  </p>
+                )}
+              </div>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onNavigate('payments')}
+              className="p-4 text-left hover:bg-slate-50/60 transition-colors"
+            >
+              <p className="text-slate-500">3. สรุปการจ่ายเงิน (ยอดตามบิลก่อน WHT)</p>
+              <p className="mt-1 text-lg font-semibold font-mono tabular-nums text-slate-900">
+                {formatMoney(reconcilePlan.paymentGrossTotal)} บ.
+              </p>
+              <div className="mt-0.5 text-[11px] space-y-0.5 tabular-nums">
+                <p
+                  className={
+                    Math.abs(reconcilePlan.paymentDiffFromBilling) <= 1
+                      ? 'text-emerald-700'
+                      : 'text-amber-700 font-medium'
+                  }
+                >
+                  {Math.abs(reconcilePlan.paymentDiffFromBilling) <= 1
+                    ? 'ตรงกับยอดวางบิลรวมแล้ว'
+                    : `ต่างจากยอดวางบิลรวม ${reconcilePlan.paymentDiffFromBilling > 0 ? '+' : ''}${formatMoney(reconcilePlan.paymentDiffFromBilling)} บ.`}
+                </p>
+                {reconcilePlan.paymentWhtTotal > 0 && (
+                  <p className="text-slate-500">
+                    จ่ายสุทธิหลังหัก WHT {formatMoney(reconcilePlan.paymentNetTotal)} บ.
+                  </p>
+                )}
+              </div>
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Attention Action Row */}
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
@@ -508,6 +646,116 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
           )}
         </div>
       </div>
+
+      {/* One-Click Reconciliation Confirmation Modal */}
+      {showReconcileModal && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
+          <div className="bg-white border border-slate-200 rounded-xl w-full max-w-lg p-6 space-y-4">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h2 className="text-base font-semibold text-slate-900">
+                  ยืนยันซิงก์ยอดให้ตรงกันทั้ง 3 หน้า
+                </h2>
+                <p className="text-xs text-slate-500 mt-1">
+                  งวด {formatPeriodLabel(period)} · ระบบจะไม่ลบรายการไม่มี VAT, รายการที่เลือก Inv เอง หรือรายการที่จ่ายเงินแล้ว
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowReconcileModal(false)}
+                className="p-1 text-slate-400 hover:text-slate-700"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="space-y-2.5 text-xs bg-slate-50 border border-slate-200 rounded-lg p-4 tabular-nums">
+              <div className="font-medium text-slate-800">
+                1. หน้าติดตามวางบิล (ซิงก์จากภาษีซื้อ)
+              </div>
+              <p className="text-slate-600 pl-3">
+                {reconcilePlan.hasBillingChanges
+                  ? [
+                      reconcilePlan.billingCreates.length > 0
+                        ? `เพิ่มใหม่ ${reconcilePlan.billingCreates.length} ราย`
+                        : '',
+                      reconcilePlan.billingUpdates.length > 0
+                        ? `อัปเดตยอด ${reconcilePlan.billingUpdates.length} ราย`
+                        : '',
+                      reconcilePlan.billingDeleteIds.length > 0
+                        ? `ลบรายการเก่าที่ไม่มีในภาษีซื้อแล้ว ${reconcilePlan.billingDeleteIds.length} ราย`
+                        : '',
+                    ]
+                      .filter(Boolean)
+                      .join(' · ')
+                  : 'ตรงกับรายงานภาษีซื้อล่าสุดแล้ว'}
+              </p>
+
+              <div className="font-medium text-slate-800 pt-2 border-t border-slate-200">
+                2. หน้าสรุปการจ่ายเงิน (ซิงก์จากยอดวางบิลรวม มี VAT + ไม่มี VAT)
+              </div>
+              <p className="text-slate-600 pl-3">
+                {reconcilePlan.hasPaymentChanges
+                  ? [
+                      reconcilePlan.paymentCreates.length > 0
+                        ? `เพิ่มใหม่ ${reconcilePlan.paymentCreates.length} ราย`
+                        : '',
+                      reconcilePlan.paymentUpdates.length > 0
+                        ? `อัปเดตยอดรอจ่าย ${reconcilePlan.paymentUpdates.length} ราย`
+                        : '',
+                      reconcilePlan.paymentDeleteIds.length > 0
+                        ? `ลบรายการรอจ่ายเก่าที่ไม่มีในวางบิลแล้ว ${reconcilePlan.paymentDeleteIds.length} ราย`
+                        : '',
+                    ]
+                      .filter(Boolean)
+                      .join(' · ')
+                  : 'ตรงกับยอดวางบิลรวมแล้ว'}
+              </p>
+
+              {(reconcilePlan.billingNonVatCount > 0 ||
+                reconcilePlan.selectedBillingCount > 0 ||
+                reconcilePlan.protectedPaymentCount > 0) && (
+                <p className="text-[11px] text-slate-500 pt-2 border-t border-slate-200">
+                  รายการที่ถูกคุ้มครอง (ไม่เขียนทับ):{' '}
+                  {[
+                    reconcilePlan.billingNonVatCount > 0
+                      ? `ไม่มี VAT ${reconcilePlan.billingNonVatCount} ราย`
+                      : '',
+                    reconcilePlan.selectedBillingCount > 0
+                      ? `เลือก Inv เอง ${reconcilePlan.selectedBillingCount} ราย`
+                      : '',
+                    reconcilePlan.protectedPaymentCount > 0
+                      ? `รายการจ่ายแล้ว/แก้ไขเอง ${reconcilePlan.protectedPaymentCount} ราย`
+                      : '',
+                  ]
+                    .filter(Boolean)
+                    .join(' · ')}
+                </p>
+              )}
+            </div>
+
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                disabled={reconciling}
+                onClick={() => setShowReconcileModal(false)}
+                className="px-4 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50"
+              >
+                ยกเลิก
+              </button>
+              <button
+                type="button"
+                disabled={reconciling}
+                onClick={handleConfirmReconcile}
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-[#1e3a5f] rounded-lg hover:bg-[#162d4a] disabled:opacity-50"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${reconciling ? 'animate-spin' : ''}`} />
+                {reconciling ? 'กำลังซิงก์ข้อมูล...' : 'ยืนยันซิงก์ยอดให้ตรง'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

@@ -670,6 +670,7 @@ export function exportBillingComparisonExcel(
       เครดิตเทอม_วัน: t.creditTermDays,
       เงื่อนไขชำระเงิน:
         t.creditTermDays === 0 ? 'เงินสด' : `เครดิต ${t.creditTermDays} วัน`,
+      ประเภทภาษี: t.hasVat === false ? 'ไม่มี VAT' : 'มี VAT',
       วันที่นัดวางบิล: t.expectedBillingDate,
       ยอดคาดการณ์รวมVAT: t.forecastAmount,
       วันที่มาวางบิลจริง: t.actualBillingDate,
