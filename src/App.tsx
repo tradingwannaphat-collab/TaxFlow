@@ -39,6 +39,8 @@ import {
   bulkCreateDocIssues,
   bulkCreateInvoices,
   bulkCreateSupplierPayments,
+  bulkDeleteBillingTrackers,
+  bulkUpdateBillingTrackers,
   bulkUpdateInvoices,
   bulkUpdateSupplierPayments,
   createBillingTracker,
@@ -49,6 +51,7 @@ import {
   createSupplierPayment,
   defaultCompanySettings,
   deleteBillingTracker,
+  deleteCompanyPeriodBillingTrackers,
   deleteCompanyPeriodInvoices,
   deleteCompanyProfile,
   deleteDocIssue,
@@ -1009,6 +1012,39 @@ function WorkspaceApp({ user }: { user: User }) {
                 );
                 showToast(`ดึงยอดคาดการณ์ใหม่ ${count} ผู้ขายเรียบร้อยแล้ว`);
               }}
+              onSyncFromInvoices={async (creates, updates, deleteIds) => {
+                const [added, updated, deleted] = await Promise.all([
+                  creates.length > 0
+                    ? bulkCreateBillingTrackers(
+                        creates.map((it) => ({ ...it, companyId: activeCompany.id }))
+                      )
+                    : Promise.resolve(0),
+                  updates.length > 0
+                    ? bulkUpdateBillingTrackers(updates)
+                    : Promise.resolve(0),
+                  deleteIds.length > 0
+                    ? bulkDeleteBillingTrackers(deleteIds)
+                    : Promise.resolve(0),
+                ]);
+                const parts: string[] = [];
+                if (added > 0) parts.push(`เพิ่ม ${added}`);
+                if (updated > 0) parts.push(`อัปเดต ${updated}`);
+                if (deleted > 0) parts.push(`ลบรายการเก่า ${deleted}`);
+                showToast(
+                  parts.length > 0
+                    ? `อัปเดตยอดวางบิลแล้ว (${parts.join(' · ')} ผู้ขาย)`
+                    : 'ยอดวางบิลตรงกับรายงานภาษีซื้อแล้ว'
+                );
+              }}
+              onDeleteAll={async () => {
+                const deleted = await deleteCompanyPeriodBillingTrackers(
+                  uid,
+                  activePeriod,
+                  activeCompany.id
+                );
+                showToast(`ล้างรายการวางบิลเดิมเรียบร้อยแล้ว (${deleted} รายการ)`);
+              }}
+              onError={(msg) => showToast(msg)}
               onRecordActual={async (id, patch) => {
                 await updateBillingActual(id, patch);
                 showToast('บันทึกยอดวางบิลจริงเรียบร้อยแล้ว');

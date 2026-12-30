@@ -10,6 +10,7 @@ import {
   YAxis,
 } from 'recharts';
 import {
+  AlertTriangle,
   CalendarClock,
   CheckCircle2,
   Download,
@@ -43,6 +44,16 @@ interface BillingTrackerViewProps {
   onBulkCreate: (
     items: Omit<BillingTracker, 'id' | 'createdAt' | 'updatedAt'>[]
   ) => Promise<void>;
+  onSyncFromInvoices?: (
+    creates: Omit<BillingTracker, 'id' | 'createdAt' | 'updatedAt'>[],
+    updates: {
+      id: string;
+      patch: Omit<BillingTracker, 'id' | 'ownerId' | 'period' | 'createdAt' | 'updatedAt'>;
+    }[],
+    deleteIds: string[]
+  ) => Promise<void>;
+  onDeleteAll?: () => Promise<void>;
+  onError?: (message: string) => void;
   onRecordActual: (
     id: string,
     patch: Pick<
@@ -93,6 +104,9 @@ export const BillingTrackerView: React.FC<BillingTrackerViewProps> = ({
   loading,
   onCreate,
   onBulkCreate,
+  onSyncFromInvoices,
+  onDeleteAll,
+  onError,
   onRecordActual,
   onToggleDocFlags,
   onUpdateFull,
@@ -101,6 +115,9 @@ export const BillingTrackerView: React.FC<BillingTrackerViewProps> = ({
   const [statusFilter, setStatusFilter] = useState<'all' | BillingStatus>('all');
   const [docFilter, setDocFilter] = useState<DocStageFilter>('all');
   const [syncing, setSyncing] = useState(false);
+  const [togglingId, setTogglingId] = useState<string | null>(null);
+  const [showClearModal, setShowClearModal] = useState(false);
+  const [clearing, setClearing] = useState(false);
 
   // Add / Edit forecast modal
   const [showForecastModal, setShowForecastModal] = useState(false);
@@ -194,65 +211,170 @@ export const BillingTrackerView: React.FC<BillingTrackerViewProps> = ({
     }));
   }, [trackers]);
 
-  const handleSyncFromInvoices = async () => {
+  const makeVendorKey = (taxId: string, name: string) =>
+    taxId.replace(/\D/g, '') || name.trim().toLowerCase();
+
+  const invoiceGroups = useMemo(() => {
+    const grouped = new Map<
+      string,
+      {
+        vendorName: string;
+        vendorTaxId: string;
+        total: number;
+        refs: string[];
+        invoiceCount: number;
+        receivedCount: number;
+        handedOverCount: number;
+      }
+    >();
+    for (const inv of invoices) {
+      const key = makeVendorKey(inv.vendorTaxId, inv.vendorName);
+      const curr = grouped.get(key) || {
+        vendorName: inv.vendorName,
+        vendorTaxId: inv.vendorTaxId,
+        total: 0,
+        refs: [],
+        invoiceCount: 0,
+        receivedCount: 0,
+        handedOverCount: 0,
+      };
+      curr.total = roundMoney(curr.total + inv.totalAmount);
+      curr.invoiceCount += 1;
+      if (inv.hasBillingSlipReceived) curr.receivedCount += 1;
+      if (inv.billingSlipHandedOver) curr.handedOverCount += 1;
+      if (curr.refs.length < 4 && inv.invoiceNo && !curr.refs.includes(inv.invoiceNo)) {
+        curr.refs.push(inv.invoiceNo);
+      }
+      grouped.set(key, curr);
+    }
+    return grouped;
+  }, [invoices]);
+
+  const syncPlan = useMemo(() => {
+    const [yr, mo] = period.split('-');
+    const trackerByKey = new Map<string, BillingTracker>();
+    for (const t of trackers) {
+      trackerByKey.set(makeVendorKey(t.vendorTaxId, t.vendorName), t);
+    }
+
+    const creates: Omit<BillingTracker, 'id' | 'createdAt' | 'updatedAt'>[] = [];
+    const updates: {
+      id: string;
+      patch: Omit<BillingTracker, 'id' | 'ownerId' | 'period' | 'createdAt' | 'updatedAt'>;
+    }[] = [];
+
+    for (const [key, g] of invoiceGroups.entries()) {
+      const existing = trackerByKey.get(key);
+      const nextRefNote = g.refs.join(', ');
+      if (!existing) {
+        creates.push({
+          ownerId,
+          period,
+          vendorName: g.vendorName,
+          vendorTaxId: g.vendorTaxId,
+          creditTermDays: 30,
+          expectedBillingDate: `28/${mo || '12'}/${yr || '2569'}`,
+          forecastAmount: g.total,
+          actualBillingDate: '',
+          billingSlipNo: '',
+          actualAmount: 0,
+          hasBillingSlipReceived: g.invoiceCount > 0 && g.receivedCount === g.invoiceCount,
+          billingSlipScanReceived: false,
+          billingSlipHandedOver: g.invoiceCount > 0 && g.handedOverCount === g.invoiceCount,
+          billingSlipHandoverDate: '',
+          billingSlipReceiver: '',
+          status: 'awaiting' as BillingStatus,
+          invoiceRefNote: nextRefNote,
+          remarks: 'ดึงยอดคาดการณ์จากรายงานภาษีซื้ออัตโนมัติ',
+        });
+      } else {
+        const amountChanged = Math.abs(roundMoney(existing.forecastAmount) - roundMoney(g.total)) > 0.01;
+        const refChanged = existing.invoiceRefNote !== nextRefNote;
+        if (amountChanged || refChanged) {
+          const nextStatus = computeBillingStatus(
+            g.total,
+            existing.actualAmount,
+            existing.actualBillingDate
+          );
+          updates.push({
+            id: existing.id,
+            patch: {
+              vendorName: g.vendorName || existing.vendorName,
+              vendorTaxId: g.vendorTaxId || existing.vendorTaxId,
+              creditTermDays: existing.creditTermDays,
+              expectedBillingDate: existing.expectedBillingDate,
+              forecastAmount: g.total,
+              actualBillingDate: existing.actualBillingDate,
+              billingSlipNo: existing.billingSlipNo,
+              actualAmount: existing.actualAmount,
+              hasBillingSlipReceived: Boolean(existing.hasBillingSlipReceived),
+              billingSlipScanReceived: Boolean(existing.billingSlipScanReceived),
+              billingSlipHandedOver: Boolean(existing.billingSlipHandedOver),
+              billingSlipHandoverDate: existing.billingSlipHandoverDate || '',
+              billingSlipReceiver: existing.billingSlipReceiver || '',
+              status: nextStatus,
+              invoiceRefNote: nextRefNote,
+              remarks: existing.remarks,
+            },
+          });
+        }
+      }
+    }
+
+    const staleAutoIds = trackers
+      .filter((t) => {
+        const key = makeVendorKey(t.vendorTaxId, t.vendorName);
+        if (invoiceGroups.has(key)) return false;
+        const hasActualActivity =
+          t.actualAmount > 0 ||
+          Boolean(t.actualBillingDate.trim()) ||
+          Boolean(t.billingSlipNo.trim()) ||
+          Boolean(t.billingSlipHandedOver) ||
+          Boolean(t.billingSlipScanReceived) ||
+          Boolean(t.hasBillingSlipReceived);
+        return !hasActualActivity && t.remarks.includes('ดึงยอดคาดการณ์จากรายงานภาษีซื้ออัตโนมัติ');
+      })
+      .map((t) => t.id);
+
+    return {
+      creates,
+      updates,
+      staleAutoIds,
+      hasChanges: creates.length > 0 || updates.length > 0 || staleAutoIds.length > 0,
+    };
+  }, [invoices, invoiceGroups, trackers, ownerId, period]);
+
+  const handleSyncFromInvoices = async (includeStaleCleanup = true) => {
     if (invoices.length === 0) return;
     setSyncing(true);
     try {
-      const existingTaxIds = new Set(
-        trackers.map((t) => t.vendorTaxId.replace(/\D/g, '') || t.vendorName.trim().toLowerCase())
-      );
-
-      const grouped = new Map<
-        string,
-        {
-          vendorName: string;
-          vendorTaxId: string;
-          total: number;
-          refs: string[];
+      const deleteIds = includeStaleCleanup ? syncPlan.staleAutoIds : [];
+      if (onSyncFromInvoices) {
+        if (syncPlan.creates.length > 0 || syncPlan.updates.length > 0 || deleteIds.length > 0) {
+          await onSyncFromInvoices(syncPlan.creates, syncPlan.updates, deleteIds);
         }
-      >();
-
-      for (const inv of invoices) {
-        const key = inv.vendorTaxId.replace(/\D/g, '') || inv.vendorName.trim().toLowerCase();
-        if (existingTaxIds.has(key)) continue;
-        const curr = grouped.get(key) || {
-          vendorName: inv.vendorName,
-          vendorTaxId: inv.vendorTaxId,
-          total: 0,
-          refs: [],
-        };
-        curr.total = roundMoney(curr.total + inv.totalAmount);
-        if (curr.refs.length < 4) curr.refs.push(inv.invoiceNo);
-        grouped.set(key, curr);
+      } else if (syncPlan.creates.length > 0) {
+        await onBulkCreate(syncPlan.creates);
       }
-
-      const [yr, mo] = period.split('-');
-      const toCreate = Array.from(grouped.values()).map((g) => ({
-        ownerId,
-        period,
-        vendorName: g.vendorName,
-        vendorTaxId: g.vendorTaxId,
-        creditTermDays: 30,
-        expectedBillingDate: `28/${mo || '12'}/${yr || '2569'}`,
-        forecastAmount: g.total,
-        actualBillingDate: '',
-        billingSlipNo: '',
-        actualAmount: 0,
-        hasBillingSlipReceived: false,
-        billingSlipScanReceived: false,
-        billingSlipHandedOver: false,
-        billingSlipHandoverDate: '',
-        billingSlipReceiver: '',
-        status: 'awaiting' as BillingStatus,
-        invoiceRefNote: g.refs.join(', '),
-        remarks: 'ดึงยอดคาดการณ์จากรายงานภาษีซื้ออัตโนมัติ',
-      }));
-
-      if (toCreate.length > 0) {
-        await onBulkCreate(toCreate);
-      }
+    } catch (err) {
+      console.error('Billing sync failed:', err);
+      onError?.('อัปเดตยอดวางบิลไม่สำเร็จ กรุณาลองใหม่อีกครั้ง');
     } finally {
       setSyncing(false);
+    }
+  };
+
+  const handleConfirmClearAll = async () => {
+    if (!onDeleteAll) return;
+    setClearing(true);
+    try {
+      await onDeleteAll();
+      setShowClearModal(false);
+    } catch (err) {
+      console.error('Failed to clear billing trackers:', err);
+      onError?.('ล้างข้อมูลวางบิลไม่สำเร็จ กรุณาลองใหม่อีกครั้ง');
+    } finally {
+      setClearing(false);
     }
   };
 
@@ -438,13 +560,21 @@ export const BillingTrackerView: React.FC<BillingTrackerViewProps> = ({
       }
     }
 
-    await onToggleDocFlags(t.id, {
-      hasBillingSlipReceived: nextReceived,
-      billingSlipScanReceived: nextScan,
-      billingSlipHandedOver: nextHanded,
-      billingSlipHandoverDate: nextDate,
-      billingSlipReceiver: nextReceiver,
-    });
+    setTogglingId(t.id);
+    try {
+      await onToggleDocFlags(t.id, {
+        hasBillingSlipReceived: nextReceived,
+        billingSlipScanReceived: nextScan,
+        billingSlipHandedOver: nextHanded,
+        billingSlipHandoverDate: nextDate,
+        billingSlipReceiver: nextReceiver,
+      });
+    } catch (err) {
+      console.error('Failed to update billing doc flags:', err);
+      onError?.('บันทึกสถานะใบวางบิลไม่สำเร็จ กรุณาตรวจสอบสิทธิ์การแก้ไขหรือลองใหม่อีกครั้ง');
+    } finally {
+      setTogglingId((cur) => (cur === t.id ? null : cur));
+    }
   };
 
   return (
@@ -463,12 +593,22 @@ export const BillingTrackerView: React.FC<BillingTrackerViewProps> = ({
           <button
             type="button"
             disabled={invoices.length === 0 || syncing}
-            onClick={handleSyncFromInvoices}
+            onClick={() => handleSyncFromInvoices(true)}
             className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} />
-            ดึงยอดคาดการณ์จากภาษีซื้อ
+            {syncing ? 'กำลังอัปเดต...' : 'อัปเดตยอดจากภาษีซื้อ'}
           </button>
+          {trackers.length > 0 && onDeleteAll && (
+            <button
+              type="button"
+              onClick={() => setShowClearModal(true)}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-red-700 bg-white border border-red-200 rounded-lg hover:bg-red-50 transition-colors whitespace-nowrap shrink-0"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              ล้างรายการวางบิล
+            </button>
+          )}
           <button
             type="button"
             disabled={trackers.length === 0}
@@ -488,6 +628,41 @@ export const BillingTrackerView: React.FC<BillingTrackerViewProps> = ({
           </button>
         </div>
       </div>
+
+      {/* Out-of-sync notice banner when invoices changed after last billing sync */}
+      {!loading && invoices.length > 0 && syncPlan.hasChanges && (
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-4 py-3.5 bg-amber-50/70 border border-amber-300 rounded-lg">
+          <div className="flex items-start gap-2.5 min-w-0">
+            <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+            <div className="text-xs text-amber-950 leading-relaxed min-w-0">
+              <p className="font-semibold">
+                ยอดวางบิลยังไม่ตรงกับรายงานภาษีซื้อล่าสุด
+              </p>
+              <p className="text-amber-900/90 mt-0.5 tabular-nums">
+                {[
+                  syncPlan.creates.length > 0 ? `เพิ่มใหม่ ${syncPlan.creates.length} ผู้ขาย` : '',
+                  syncPlan.updates.length > 0 ? `อัปเดตยอด ${syncPlan.updates.length} ผู้ขาย` : '',
+                  syncPlan.staleAutoIds.length > 0
+                    ? `ลบรายการเก่าที่ไม่มีในภาษีซื้อแล้ว ${syncPlan.staleAutoIds.length} ผู้ขาย`
+                    : '',
+                ]
+                  .filter(Boolean)
+                  .join(' · ')}{' '}
+                (ยอดวางบิลจริงและสถานะเอกสารที่บันทึกไว้แล้วจะไม่ถูกลบ)
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            disabled={syncing}
+            onClick={() => handleSyncFromInvoices(true)}
+            className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-[#1e3a5f] rounded-lg hover:bg-[#162d4a] disabled:opacity-50 transition-colors whitespace-nowrap shrink-0"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} />
+            {syncing ? 'กำลังอัปเดต...' : 'อัปเดตให้ตรงกับภาษีซื้อ'}
+          </button>
+        </div>
+      )}
 
       {/* 4-col Flat KPI Strip */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 border border-slate-200 rounded-lg bg-white divide-y sm:divide-y-0 sm:divide-x divide-slate-200">
@@ -733,9 +908,9 @@ export const BillingTrackerView: React.FC<BillingTrackerViewProps> = ({
                             <input
                               type="checkbox"
                               checked={received}
-                              disabled={!onToggleDocFlags}
+                              disabled={!onToggleDocFlags || togglingId === t.id}
                               onChange={() => handleToggleBillingDoc(t, 'received')}
-                              className="rounded border-slate-300 text-[#1e3a5f] w-3.5 h-3.5 cursor-pointer"
+                              className="rounded border-slate-300 text-[#1e3a5f] w-3.5 h-3.5 cursor-pointer disabled:opacity-50"
                             />
                             <span className={received ? 'text-[#1e3a5f] font-medium' : 'text-slate-500'}>
                               รับวางบิลแล้ว
@@ -745,9 +920,9 @@ export const BillingTrackerView: React.FC<BillingTrackerViewProps> = ({
                             <input
                               type="checkbox"
                               checked={handedOver}
-                              disabled={!onToggleDocFlags}
+                              disabled={!onToggleDocFlags || togglingId === t.id}
                               onChange={() => handleToggleBillingDoc(t, 'handedOver')}
-                              className="rounded border-slate-300 text-emerald-700 w-3.5 h-3.5 cursor-pointer"
+                              className="rounded border-slate-300 text-emerald-700 w-3.5 h-3.5 cursor-pointer disabled:opacity-50"
                             />
                             <span
                               className={
@@ -760,7 +935,7 @@ export const BillingTrackerView: React.FC<BillingTrackerViewProps> = ({
                           {(!handedOver || scanWaiting) && (
                             <button
                               type="button"
-                              disabled={!onToggleDocFlags}
+                              disabled={!onToggleDocFlags || togglingId === t.id}
                               onClick={() => handleToggleBillingDoc(t, 'scan')}
                               className={`inline-flex items-center gap-1 px-2 py-0.5 text-[10px] font-medium rounded border transition-colors cursor-pointer disabled:opacity-50 ${
                                 scanWaiting
@@ -769,7 +944,11 @@ export const BillingTrackerView: React.FC<BillingTrackerViewProps> = ({
                               }`}
                             >
                               <ScanLine className="w-3 h-3 shrink-0" />
-                              {scanWaiting ? 'ได้รับไฟล์สแกน · รอตัวจริง' : 'ได้รับไฟล์สแกน รอตัวจริง'}
+                              {togglingId === t.id
+                                ? 'กำลังบันทึก...'
+                                : scanWaiting
+                                ? 'ได้รับไฟล์สแกน · รอตัวจริง'
+                                : 'ได้รับไฟล์สแกน รอตัวจริง'}
                             </button>
                           )}
                           {handedOver && (t.billingSlipHandoverDate || t.billingSlipReceiver) && (
@@ -1182,6 +1361,53 @@ export const BillingTrackerView: React.FC<BillingTrackerViewProps> = ({
               </button>
             </div>
           </form>
+        </div>
+      )}
+      {/* Clear All Billing Trackers Confirmation Modal */}
+      {showClearModal && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
+          <div className="bg-white border border-slate-200 rounded-xl w-full max-w-md p-6 space-y-4">
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-start gap-2.5">
+                <AlertTriangle className="w-5 h-5 text-red-600 shrink-0 mt-0.5" />
+                <div>
+                  <h2 className="text-base font-semibold text-slate-900">
+                    ยืนยันล้างรายการวางบิลเดิม
+                  </h2>
+                  <p className="text-xs text-slate-600 mt-1 leading-relaxed">
+                    ระบบจะลบรายการติดตามวางบิลทั้ง <strong className="font-semibold">{trackers.length}</strong>{' '}
+                    ผู้ขายในงวด {formatPeriodLabel(period)} เพื่อล้างข้อมูลเก่าออก แล้วคุณสามารถกด{' '}
+                    <strong className="font-semibold">อัปเดตยอดจากภาษีซื้อ</strong> เพื่อดึงยอดล่าสุดได้ทันที
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowClearModal(false)}
+                className="p-1 text-slate-400 hover:text-slate-700"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                disabled={clearing}
+                onClick={() => setShowClearModal(false)}
+                className="px-4 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50"
+              >
+                ยกเลิก
+              </button>
+              <button
+                type="button"
+                disabled={clearing}
+                onClick={handleConfirmClearAll}
+                className="px-4 py-2 text-xs font-medium text-white bg-red-600 rounded-lg hover:bg-red-700 disabled:opacity-50"
+              >
+                {clearing ? 'กำลังล้าง...' : 'ยืนยันล้างรายการวางบิล'}
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </div>

@@ -927,6 +927,80 @@ export async function deleteBillingTracker(id: string): Promise<void> {
   }
 }
 
+export async function bulkUpdateBillingTrackers(
+  updates: {
+    id: string;
+    patch: Omit<BillingTracker, 'id' | 'ownerId' | 'period' | 'createdAt' | 'updatedAt'>;
+  }[]
+): Promise<number> {
+  if (updates.length === 0) return 0;
+  try {
+    for (let i = 0; i < updates.length; i += BATCH_CHUNK) {
+      const slice = updates.slice(i, i + BATCH_CHUNK);
+      const batch = writeBatch(db);
+      for (const u of slice) {
+        // Omit ownerId, period, companyId, createdAt so firestore.rules affectedKeys().hasOnly(...) passes.
+        batch.update(doc(db, 'billingTrackers', u.id), {
+          vendorName: clipStr(u.patch.vendorName || 'ไม่ระบุผู้ขาย', FIELD_LIMITS.vendorName),
+          vendorTaxId: cleanTaxId(u.patch.vendorTaxId),
+          creditTermDays: Math.min(365, Math.max(0, Number(u.patch.creditTermDays) || 30)),
+          expectedBillingDate: clipStr(u.patch.expectedBillingDate, FIELD_LIMITS.invoiceDate),
+          forecastAmount: roundMoney(u.patch.forecastAmount),
+          actualBillingDate: clipStr(u.patch.actualBillingDate, FIELD_LIMITS.invoiceDate),
+          billingSlipNo: clipStr(u.patch.billingSlipNo, FIELD_LIMITS.billingSlipNo),
+          actualAmount: roundMoney(u.patch.actualAmount),
+          hasBillingSlipReceived: Boolean(u.patch.hasBillingSlipReceived),
+          billingSlipScanReceived: Boolean(u.patch.billingSlipScanReceived),
+          billingSlipHandedOver: Boolean(u.patch.billingSlipHandedOver),
+          billingSlipHandoverDate: clipStr(
+            u.patch.billingSlipHandoverDate,
+            FIELD_LIMITS.invoiceDate
+          ),
+          billingSlipReceiver: clipStr(u.patch.billingSlipReceiver, FIELD_LIMITS.leadName),
+          status: u.patch.status,
+          invoiceRefNote: clipStr(u.patch.invoiceRefNote, FIELD_LIMITS.invoiceRefNote),
+          remarks: clipStr(u.patch.remarks, FIELD_LIMITS.remarks),
+          updatedAt: serverTimestamp(),
+        });
+      }
+      await batch.commit();
+    }
+    return updates.length;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, 'billingTrackers');
+  }
+}
+
+export async function bulkDeleteBillingTrackers(ids: string[]): Promise<number> {
+  if (ids.length === 0) return 0;
+  try {
+    for (let i = 0; i < ids.length; i += BATCH_CHUNK) {
+      const slice = ids.slice(i, i + BATCH_CHUNK);
+      const batch = writeBatch(db);
+      for (const id of slice) {
+        batch.delete(doc(db, 'billingTrackers', id));
+      }
+      await batch.commit();
+    }
+    return ids.length;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, 'billingTrackers');
+  }
+}
+
+export async function deleteCompanyPeriodBillingTrackers(
+  uid: string,
+  period: string,
+  companyId: string
+): Promise<number> {
+  const targetCompanyId = safeCompanyId(companyId);
+  const allInPeriod = await fetchBillingTrackers(uid, period);
+  const targets = allInPeriod.filter(
+    (t) => (t.companyId || DEFAULT_COMPANY_ID) === targetCompanyId
+  );
+  return bulkDeleteBillingTrackers(targets.map((t) => t.id));
+}
+
 // ------------------------------------------------------------------
 // Supplier Payments
 // ------------------------------------------------------------------
