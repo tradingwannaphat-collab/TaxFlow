@@ -14,10 +14,12 @@ import {
   CalendarClock,
   CheckCircle2,
   Download,
+  ListChecks,
   Pencil,
   Plus,
   RefreshCw,
   ScanLine,
+  Search,
   Trash2,
   X,
 } from 'lucide-react';
@@ -30,6 +32,14 @@ import {
   getCurrentThaiDateStr,
 } from '../lib/audit';
 import { exportBillingComparisonExcel } from '../lib/excel';
+import {
+  BillingInvoicePickerModal,
+  type BillingSelectionSavePayload,
+} from './BillingInvoicePickerModal';
+import {
+  CarryOverBillingModal,
+  type CarryOverVendorBundle,
+} from './CarryOverBillingModal';
 
 interface BillingTrackerViewProps {
   ownerId: string;
@@ -81,6 +91,22 @@ interface BillingTrackerViewProps {
       billingSlipReceiver: string;
     }
   ) => Promise<void>;
+  onUpdateSelection?: (
+    id: string,
+    patch: {
+      billingMode: 'all' | 'selected';
+      selectedInvoiceIds: string[];
+      carryOverInvoiceCount: number;
+      carryOverAmount: number;
+      forecastAmount: number;
+      invoiceRefNote: string;
+      status: BillingStatus;
+      remarks: string;
+    }
+  ) => Promise<void>;
+  onLoadPeriodData?: (
+    targetPeriod: string
+  ) => Promise<{ invoices: TaxInvoice[]; trackers: BillingTracker[] }>;
   onUpdateFull: (
     id: string,
     patch: Omit<BillingTracker, 'id' | 'ownerId' | 'period' | 'createdAt' | 'updatedAt'>
@@ -109,15 +135,20 @@ export const BillingTrackerView: React.FC<BillingTrackerViewProps> = ({
   onError,
   onRecordActual,
   onToggleDocFlags,
+  onUpdateSelection,
+  onLoadPeriodData,
   onUpdateFull,
   onDelete,
 }) => {
   const [statusFilter, setStatusFilter] = useState<'all' | BillingStatus>('all');
   const [docFilter, setDocFilter] = useState<DocStageFilter>('all');
+  const [search, setSearch] = useState('');
   const [syncing, setSyncing] = useState(false);
   const [togglingId, setTogglingId] = useState<string | null>(null);
   const [showClearModal, setShowClearModal] = useState(false);
   const [clearing, setClearing] = useState(false);
+  const [pickingTracker, setPickingTracker] = useState<BillingTracker | null>(null);
+  const [showCarryOverModal, setShowCarryOverModal] = useState(false);
 
   // Add / Edit forecast modal
   const [showForecastModal, setShowForecastModal] = useState(false);
@@ -152,6 +183,7 @@ export const BillingTrackerView: React.FC<BillingTrackerViewProps> = ({
     !t.billingSlipScanReceived && (Boolean(t.hasBillingSlipReceived) || t.status !== 'awaiting');
 
   const filtered = useMemo(() => {
+    const q = search.trim().toLowerCase();
     return trackers.filter((t) => {
       if (statusFilter !== 'all' && t.status !== statusFilter) return false;
       if (
@@ -165,9 +197,16 @@ export const BillingTrackerView: React.FC<BillingTrackerViewProps> = ({
         return false;
       }
       if (docFilter === 'handed_over' && !t.billingSlipHandedOver) return false;
-      return true;
+      if (!q) return true;
+      return (
+        t.vendorName.toLowerCase().includes(q) ||
+        t.vendorTaxId.toLowerCase().includes(q) ||
+        t.invoiceRefNote.toLowerCase().includes(q) ||
+        t.billingSlipNo.toLowerCase().includes(q) ||
+        t.remarks.toLowerCase().includes(q)
+      );
     });
-  }, [trackers, statusFilter, docFilter]);
+  }, [trackers, statusFilter, docFilter, search]);
 
   const summary = useMemo(() => {
     const forecastTotal = roundMoney(trackers.reduce((s, t) => s + t.forecastAmount, 0));
@@ -190,6 +229,11 @@ export const BillingTrackerView: React.FC<BillingTrackerViewProps> = ({
         .filter((t) => t.status === 'awaiting')
         .reduce((s, t) => s + t.forecastAmount, 0)
     );
+    const carryOverInvoiceTotal = trackers.reduce(
+      (s, t) => s + (t.carryOverInvoiceCount || 0),
+      0
+    );
+    const selectedModeCount = trackers.filter((t) => t.billingMode === 'selected').length;
     return {
       forecastTotal,
       actualTotal,
@@ -200,6 +244,8 @@ export const BillingTrackerView: React.FC<BillingTrackerViewProps> = ({
       awaitingCount,
       variance,
       awaitingAmount,
+      carryOverInvoiceTotal,
+      selectedModeCount,
     };
   }, [trackers]);
 
@@ -283,11 +329,15 @@ export const BillingTrackerView: React.FC<BillingTrackerViewProps> = ({
           billingSlipHandedOver: g.invoiceCount > 0 && g.handedOverCount === g.invoiceCount,
           billingSlipHandoverDate: '',
           billingSlipReceiver: '',
+          billingMode: 'all',
+          selectedInvoiceIds: [],
+          carryOverInvoiceCount: 0,
+          carryOverAmount: 0,
           status: 'awaiting' as BillingStatus,
           invoiceRefNote: nextRefNote,
           remarks: 'ดึงยอดคาดการณ์จากรายงานภาษีซื้ออัตโนมัติ',
         });
-      } else {
+      } else if (existing.billingMode !== 'selected') {
         const amountChanged = Math.abs(roundMoney(existing.forecastAmount) - roundMoney(g.total)) > 0.01;
         const refChanged = existing.invoiceRefNote !== nextRefNote;
         if (amountChanged || refChanged) {
@@ -312,6 +362,10 @@ export const BillingTrackerView: React.FC<BillingTrackerViewProps> = ({
               billingSlipHandedOver: Boolean(existing.billingSlipHandedOver),
               billingSlipHandoverDate: existing.billingSlipHandoverDate || '',
               billingSlipReceiver: existing.billingSlipReceiver || '',
+              billingMode: existing.billingMode || 'all',
+              selectedInvoiceIds: existing.selectedInvoiceIds || [],
+              carryOverInvoiceCount: existing.carryOverInvoiceCount || 0,
+              carryOverAmount: existing.carryOverAmount || 0,
               status: nextStatus,
               invoiceRefNote: nextRefNote,
               remarks: existing.remarks,
@@ -323,6 +377,7 @@ export const BillingTrackerView: React.FC<BillingTrackerViewProps> = ({
 
     const staleAutoIds = trackers
       .filter((t) => {
+        if (t.billingMode === 'selected') return false;
         const key = makeVendorKey(t.vendorTaxId, t.vendorName);
         if (invoiceGroups.has(key)) return false;
         const hasActualActivity =
@@ -433,6 +488,10 @@ export const BillingTrackerView: React.FC<BillingTrackerViewProps> = ({
           billingSlipHandedOver: Boolean(editingTracker.billingSlipHandedOver),
           billingSlipHandoverDate: editingTracker.billingSlipHandoverDate || '',
           billingSlipReceiver: editingTracker.billingSlipReceiver || '',
+          billingMode: editingTracker.billingMode || 'all',
+          selectedInvoiceIds: editingTracker.selectedInvoiceIds || [],
+          carryOverInvoiceCount: editingTracker.carryOverInvoiceCount || 0,
+          carryOverAmount: editingTracker.carryOverAmount || 0,
           status: nextStatus,
           invoiceRefNote: forecastForm.invoiceRefNote,
           remarks: forecastForm.remarks,
@@ -454,6 +513,10 @@ export const BillingTrackerView: React.FC<BillingTrackerViewProps> = ({
           billingSlipHandedOver: false,
           billingSlipHandoverDate: '',
           billingSlipReceiver: '',
+          billingMode: 'all',
+          selectedInvoiceIds: [],
+          carryOverInvoiceCount: 0,
+          carryOverAmount: 0,
           status: 'awaiting',
           invoiceRefNote: forecastForm.invoiceRefNote,
           remarks: forecastForm.remarks,
@@ -577,6 +640,113 @@ export const BillingTrackerView: React.FC<BillingTrackerViewProps> = ({
     }
   };
 
+  const handleSaveSelection = async (payload: BillingSelectionSavePayload) => {
+    if (!pickingTracker || !onUpdateSelection) return;
+    const nextStatus = computeBillingStatus(
+      payload.forecastAmount,
+      pickingTracker.actualAmount,
+      pickingTracker.actualBillingDate
+    );
+    const nextRemarks =
+      payload.billingMode === 'selected'
+        ? payload.carryOverInvoiceCount > 0
+          ? `เลือกวางบิล ${payload.selectedInvoiceIds.length} ใบ (รวมค้างข้ามงวด ${payload.carryOverInvoiceCount} ใบ)`
+          : `เลือกวางบิลบางส่วน ${payload.selectedInvoiceIds.length} ใบ`
+        : 'ดึงยอดคาดการณ์จากรายงานภาษีซื้ออัตโนมัติ';
+    await onUpdateSelection(pickingTracker.id, {
+      billingMode: payload.billingMode,
+      selectedInvoiceIds: payload.selectedInvoiceIds,
+      carryOverInvoiceCount: payload.carryOverInvoiceCount,
+      carryOverAmount: payload.carryOverAmount,
+      forecastAmount: payload.forecastAmount,
+      invoiceRefNote: payload.invoiceRefNote,
+      status: nextStatus,
+      remarks: nextRemarks,
+    });
+  };
+
+  const handleAddCarryOverBundles = async (bundles: CarryOverVendorBundle[]) => {
+    const [yr, mo] = period.split('-');
+    const trackerByKey = new Map<string, BillingTracker>();
+    for (const t of trackers) {
+      trackerByKey.set(makeVendorKey(t.vendorTaxId, t.vendorName), t);
+    }
+
+    const toCreate: Omit<BillingTracker, 'id' | 'createdAt' | 'updatedAt'>[] = [];
+    for (const b of bundles) {
+      const existing = trackerByKey.get(b.vendorKey);
+      if (existing && onUpdateSelection) {
+        const baseIds =
+          existing.billingMode === 'selected'
+            ? existing.selectedInvoiceIds || []
+            : invoices
+                .filter((inv) => makeVendorKey(inv.vendorTaxId, inv.vendorName) === b.vendorKey)
+                .map((inv) => inv.id);
+        const mergedSet = new Set(baseIds);
+        let addedCarryCount = 0;
+        for (const id of b.invoiceIds) {
+          if (!mergedSet.has(id)) {
+            mergedSet.add(id);
+            addedCarryCount += 1;
+          }
+        }
+        if (addedCarryCount === 0) continue;
+        const nextForecast = roundMoney(existing.forecastAmount + b.carryOverAmount);
+        const nextCarryCount = (existing.carryOverInvoiceCount || 0) + addedCarryCount;
+        const nextCarryAmount = roundMoney((existing.carryOverAmount || 0) + b.carryOverAmount);
+        const nextRefNote = [existing.invoiceRefNote, ...b.refs]
+          .filter(Boolean)
+          .join(', ')
+          .slice(0, 200);
+        const nextStatus = computeBillingStatus(
+          nextForecast,
+          existing.actualAmount,
+          existing.actualBillingDate
+        );
+        await onUpdateSelection(existing.id, {
+          billingMode: 'selected',
+          selectedInvoiceIds: Array.from(mergedSet),
+          carryOverInvoiceCount: nextCarryCount,
+          carryOverAmount: nextCarryAmount,
+          forecastAmount: nextForecast,
+          invoiceRefNote: nextRefNote,
+          status: nextStatus,
+          remarks: `เลือกวางบิล ${mergedSet.size} ใบ (รวมค้างข้ามงวด ${nextCarryCount} ใบ)`,
+        });
+      } else {
+        const refNote = `${b.refs.join(', ')} (+ข้ามงวด ${b.carryOverCount} ใบ)`.slice(0, 200);
+        toCreate.push({
+          ownerId,
+          period,
+          vendorName: b.vendorName,
+          vendorTaxId: b.vendorTaxId,
+          creditTermDays: 30,
+          expectedBillingDate: `28/${mo || '12'}/${yr || '2569'}`,
+          forecastAmount: b.carryOverAmount,
+          actualBillingDate: '',
+          billingSlipNo: '',
+          actualAmount: 0,
+          hasBillingSlipReceived: false,
+          billingSlipScanReceived: false,
+          billingSlipHandedOver: false,
+          billingSlipHandoverDate: '',
+          billingSlipReceiver: '',
+          billingMode: 'selected',
+          selectedInvoiceIds: b.invoiceIds,
+          carryOverInvoiceCount: b.carryOverCount,
+          carryOverAmount: b.carryOverAmount,
+          status: 'awaiting',
+          invoiceRefNote: refNote,
+          remarks: `ดึงรายการค้างวางบิลข้ามงวด ${b.carryOverCount} ใบ`,
+        });
+      }
+    }
+
+    if (toCreate.length > 0) {
+      await onBulkCreate(toCreate);
+    }
+  };
+
   return (
     <div className="space-y-6">
       {/* Header */}
@@ -599,6 +769,16 @@ export const BillingTrackerView: React.FC<BillingTrackerViewProps> = ({
             <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} />
             {syncing ? 'กำลังอัปเดต...' : 'อัปเดตยอดจากภาษีซื้อ'}
           </button>
+          {onLoadPeriodData && (
+            <button
+              type="button"
+              onClick={() => setShowCarryOverModal(true)}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-[#1e3a5f] bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0"
+            >
+              <CalendarClock className="w-3.5 h-3.5" />
+              ดึง Inv ค้างข้ามเดือน
+            </button>
+          )}
           {trackers.length > 0 && onDeleteAll && (
             <button
               type="button"
@@ -673,6 +853,16 @@ export const BillingTrackerView: React.FC<BillingTrackerViewProps> = ({
           </p>
           <p className="mt-1.5 text-xs text-slate-500 tabular-nums">
             ทั้งหมด {trackers.length} ผู้ขาย
+            {summary.selectedModeCount > 0 && (
+              <span className="text-[#1e3a5f]">
+                {' '}· เลือกวางบิล {summary.selectedModeCount} ราย
+              </span>
+            )}
+            {summary.carryOverInvoiceTotal > 0 && (
+              <span className="text-amber-700">
+                {' '}· ข้ามงวด {summary.carryOverInvoiceTotal} ใบ
+              </span>
+            )}
           </p>
         </div>
         <div className="p-5">
@@ -758,55 +948,84 @@ export const BillingTrackerView: React.FC<BillingTrackerViewProps> = ({
       )}
 
       {/* Filter Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="inline-flex items-center gap-1 p-1 bg-slate-100 rounded-lg overflow-x-auto max-w-full">
-          {(
-            [
-              ['all', 'ทั้งหมด'],
-              ['awaiting', 'รอวางบิล'],
-              ['matched', 'ยอดตรงกัน'],
-              ['over', 'วางบิลเกิน'],
-              ['under', 'วางบิลขาด'],
-              ['partial', 'บางส่วน'],
-            ] as ['all' | BillingStatus, string][]
-          ).map(([key, label]) => (
-            <button
-              key={key}
-              type="button"
-              onClick={() => setStatusFilter(key)}
-              className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
-                statusFilter === key
-                  ? 'bg-white text-slate-900 shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              {label}
-            </button>
-          ))}
+      <div className="space-y-3">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="relative w-full sm:w-80">
+            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="text"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="ค้นหาชื่อซัพพลายเออร์ เลขผู้เสียภาษี เลข Inv..."
+              aria-label="ค้นหาซัพพลายเออร์"
+              className="w-full pl-9 pr-8 py-2 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#1e3a5f]/20 focus:border-[#1e3a5f]"
+            />
+            {search && (
+              <button
+                type="button"
+                onClick={() => setSearch('')}
+                className="p-0.5 text-slate-400 hover:text-slate-700 absolute right-2.5 top-1/2 -translate-y-1/2"
+                aria-label="ล้างคำค้นหา"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+          <div className="text-xs text-slate-500 tabular-nums whitespace-nowrap">
+            แสดง <strong className="font-mono text-slate-800">{filtered.length}</strong> จาก{' '}
+            <strong className="font-mono text-slate-800">{trackers.length}</strong> ผู้ขาย
+          </div>
         </div>
-        <div className="inline-flex items-center gap-1 p-1 bg-slate-100 rounded-lg overflow-x-auto max-w-full">
-          {(
-            [
-              ['all', 'เอกสาร: ทั้งหมด'],
-              ['not_received', 'ยังไม่รับวางบิล'],
-              ['scan_waiting', 'ไฟล์สแกน รอตัวจริง'],
-              ['received_pending_send', 'รับแล้ว รอส่งบัญชี'],
-              ['handed_over', 'ส่งมอบบัญชีแล้ว'],
-            ] as [DocStageFilter, string][]
-          ).map(([key, label]) => (
-            <button
-              key={key}
-              type="button"
-              onClick={() => setDocFilter(key)}
-              className={`px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
-                docFilter === key
-                  ? 'bg-white text-slate-900 shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              {label}
-            </button>
-          ))}
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="inline-flex items-center gap-1 p-1 bg-slate-100 rounded-lg overflow-x-auto max-w-full">
+            {(
+              [
+                ['all', 'ทั้งหมด'],
+                ['awaiting', 'รอวางบิล'],
+                ['matched', 'ยอดตรงกัน'],
+                ['over', 'วางบิลเกิน'],
+                ['under', 'วางบิลขาด'],
+                ['partial', 'บางส่วน'],
+              ] as ['all' | BillingStatus, string][]
+            ).map(([key, label]) => (
+              <button
+                key={key}
+                type="button"
+                onClick={() => setStatusFilter(key)}
+                className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                  statusFilter === key
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+          <div className="inline-flex items-center gap-1 p-1 bg-slate-100 rounded-lg overflow-x-auto max-w-full">
+            {(
+              [
+                ['all', 'เอกสาร: ทั้งหมด'],
+                ['not_received', 'ยังไม่รับวางบิล'],
+                ['scan_waiting', 'ไฟล์สแกน รอตัวจริง'],
+                ['received_pending_send', 'รับแล้ว รอส่งบัญชี'],
+                ['handed_over', 'ส่งมอบบัญชีแล้ว'],
+              ] as [DocStageFilter, string][]
+            ).map(([key, label]) => (
+              <button
+                key={key}
+                type="button"
+                onClick={() => setDocFilter(key)}
+                className={`px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                  docFilter === key
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
         </div>
       </div>
 
@@ -860,6 +1079,17 @@ export const BillingTrackerView: React.FC<BillingTrackerViewProps> = ({
                         {t.invoiceRefNote && (
                           <div className="text-[11px] text-slate-500 font-mono truncate">
                             อ้างอิง: {t.invoiceRefNote}
+                          </div>
+                        )}
+                        {t.billingMode === 'selected' && (
+                          <div className="text-[11px] text-[#1e3a5f] font-medium tabular-nums mt-0.5">
+                            เลือกวางบิล {(t.selectedInvoiceIds || []).length} ใบ
+                            {(t.carryOverInvoiceCount || 0) > 0 && (
+                              <span className="text-amber-700">
+                                {' '}· ข้ามงวด {t.carryOverInvoiceCount} ใบ (+
+                                {formatMoney(t.carryOverAmount || 0)} บ.)
+                              </span>
+                            )}
                           </div>
                         )}
                         {t.remarks && (
@@ -964,6 +1194,21 @@ export const BillingTrackerView: React.FC<BillingTrackerViewProps> = ({
                       </td>
                       <td className="py-3 pl-2 pr-5 text-right whitespace-nowrap">
                         <div className="inline-flex items-center gap-1">
+                          {onLoadPeriodData && onUpdateSelection && (
+                            <button
+                              type="button"
+                              onClick={() => setPickingTracker(t)}
+                              className={`inline-flex items-center gap-1 px-2 py-1.5 text-xs font-medium border rounded-md transition-colors ${
+                                t.billingMode === 'selected'
+                                  ? 'text-[#1e3a5f] bg-[#1e3a5f]/[0.06] border-[#1e3a5f]/40 hover:bg-[#1e3a5f]/10'
+                                  : 'text-slate-700 bg-white border-slate-300 hover:bg-slate-50'
+                              }`}
+                              title="เลือก Inv บางรายการหรือดึง Inv ค้างจากเดือนก่อน"
+                            >
+                              <ListChecks className="w-3.5 h-3.5" />
+                              เลือก Inv
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={() => openRecordModal(t)}
@@ -1409,6 +1654,30 @@ export const BillingTrackerView: React.FC<BillingTrackerViewProps> = ({
             </div>
           </div>
         </div>
+      )}
+
+      {/* Partial & Cross-month Invoice Picker Modal */}
+      {pickingTracker && onLoadPeriodData && onUpdateSelection && (
+        <BillingInvoicePickerModal
+          tracker={pickingTracker}
+          period={period}
+          currentInvoices={invoices}
+          allCurrentTrackers={trackers}
+          onLoadPeriodData={onLoadPeriodData}
+          onSave={handleSaveSelection}
+          onClose={() => setPickingTracker(null)}
+        />
+      )}
+
+      {/* Pull Unbilled Carry-over Invoices from Prior Months Modal */}
+      {showCarryOverModal && onLoadPeriodData && (
+        <CarryOverBillingModal
+          period={period}
+          currentTrackers={trackers}
+          onLoadPeriodData={onLoadPeriodData}
+          onAddBundles={handleAddCarryOverBundles}
+          onClose={() => setShowCarryOverModal(false)}
+        />
       )}
     </div>
   );

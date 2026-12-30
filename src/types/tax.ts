@@ -104,6 +104,10 @@ export interface BillingTracker {
   billingSlipHandedOver?: boolean;
   billingSlipHandoverDate?: string;
   billingSlipReceiver?: string;
+  billingMode?: 'all' | 'selected';
+  selectedInvoiceIds?: string[];
+  carryOverInvoiceCount?: number;
+  carryOverAmount?: number;
   status: BillingStatus;
   invoiceRefNote: string;
   remarks: string;

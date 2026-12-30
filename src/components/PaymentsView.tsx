@@ -58,6 +58,13 @@ interface PaymentsViewProps {
   onBulkCreate: (
     items: Omit<SupplierPayment, 'id' | 'createdAt' | 'updatedAt'>[]
   ) => Promise<void>;
+  onSyncUpdatePending?: (
+    creates: Omit<SupplierPayment, 'id' | 'createdAt' | 'updatedAt'>[],
+    updates: {
+      id: string;
+      patch: Omit<SupplierPayment, 'id' | 'ownerId' | 'period' | 'createdAt' | 'updatedAt'>;
+    }[]
+  ) => Promise<void>;
   onBulkImportDelta: (
     creates: Omit<SupplierPayment, 'id' | 'createdAt' | 'updatedAt'>[],
     updates: {
@@ -97,6 +104,7 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({
   loading,
   onCreate,
   onBulkCreate,
+  onSyncUpdatePending,
   onBulkImportDelta,
   onRecordPaid,
   onUpdateFull,
@@ -280,25 +288,71 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({
   const handleSyncFromSources = async () => {
     setSyncing(true);
     try {
-      const existingKeys = new Set(
-        payments.map((p) => p.vendorTaxId.replace(/\D/g, '') || p.vendorName.trim().toLowerCase())
-      );
+      const paymentByKey = new Map<string, SupplierPayment>();
+      for (const p of payments) {
+        const key = p.vendorTaxId.replace(/\D/g, '') || p.vendorName.trim().toLowerCase();
+        if (!paymentByKey.has(key)) paymentByKey.set(key, p);
+      }
+      const existingKeys = new Set(paymentByKey.keys());
       const toCreate: Omit<SupplierPayment, 'id' | 'createdAt' | 'updatedAt'>[] = [];
+      const toUpdate: {
+        id: string;
+        patch: Omit<SupplierPayment, 'id' | 'ownerId' | 'period' | 'createdAt' | 'updatedAt'>;
+      }[] = [];
       const [yr, mo] = period.split('-');
       const fallbackDue = `30/${mo || '12'}/${yr || '2569'}`;
 
       if (billings.length > 0) {
         for (const b of billings) {
           const key = b.vendorTaxId.replace(/\D/g, '') || b.vendorName.trim().toLowerCase();
+          const amt = b.actualAmount > 0 ? b.actualAmount : b.forecastAmount;
+          const refNote = b.billingSlipNo || b.invoiceRefNote;
+          const existing = paymentByKey.get(key);
+          if (existing) {
+            // Only update strictly unpaid pending rows; never overwrite paid/partial/cancelled entries.
+            if (
+              onSyncUpdatePending &&
+              existing.status === 'pending' &&
+              !existing.paymentDate.trim() &&
+              (Math.abs(roundMoney(existing.grossAmount) - roundMoney(amt)) > 0.01 ||
+                existing.invoiceRef !== refNote)
+            ) {
+              const nextNet = roundMoney(amt - (existing.whtAmount || 0));
+              toUpdate.push({
+                id: existing.id,
+                patch: {
+                  vendorName: b.vendorName || existing.vendorName,
+                  vendorTaxId: b.vendorTaxId || existing.vendorTaxId,
+                  invoiceRef: refNote,
+                  dueDate: b.expectedBillingDate || existing.dueDate || fallbackDue,
+                  paymentDate: '',
+                  grossAmount: amt,
+                  whtAmount: existing.whtAmount || 0,
+                  netAmount: Math.max(0, nextNet),
+                  paymentMethod: existing.paymentMethod,
+                  paymentRef: existing.paymentRef,
+                  status: 'pending',
+                  remarks:
+                    b.billingMode === 'selected'
+                      ? `ซิงก์จากวางบิล (เลือก ${(b.selectedInvoiceIds || []).length} ใบ${
+                          (b.carryOverInvoiceCount || 0) > 0
+                            ? ` · ข้ามงวด ${b.carryOverInvoiceCount} ใบ`
+                            : ''
+                        })`
+                      : 'ดึงยอดรอจ่ายจากรายการติดตามวางบิล',
+                },
+              });
+            }
+            continue;
+          }
           if (existingKeys.has(key)) continue;
           existingKeys.add(key);
-          const amt = b.actualAmount > 0 ? b.actualAmount : b.forecastAmount;
           toCreate.push({
             ownerId,
             period,
             vendorName: b.vendorName,
             vendorTaxId: b.vendorTaxId,
-            invoiceRef: b.billingSlipNo || b.invoiceRefNote,
+            invoiceRef: refNote,
             dueDate: b.expectedBillingDate || fallbackDue,
             paymentDate: '',
             grossAmount: amt,
@@ -307,7 +361,14 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({
             paymentMethod: 'transfer',
             paymentRef: '',
             status: 'pending',
-            remarks: 'ดึงยอดรอจ่ายจากรายการติดตามวางบิล',
+            remarks:
+              b.billingMode === 'selected'
+                ? `ดึงยอดวางบิล (เลือก ${(b.selectedInvoiceIds || []).length} ใบ${
+                    (b.carryOverInvoiceCount || 0) > 0
+                      ? ` · ข้ามงวด ${b.carryOverInvoiceCount} ใบ`
+                      : ''
+                  })`
+                : 'ดึงยอดรอจ่ายจากรายการติดตามวางบิล',
           });
         }
       } else {
@@ -348,7 +409,9 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({
         }
       }
 
-      if (toCreate.length > 0) {
+      if (onSyncUpdatePending) {
+        await onSyncUpdatePending(toCreate, toUpdate);
+      } else if (toCreate.length > 0) {
         await onBulkCreate(toCreate);
       }
     } finally {

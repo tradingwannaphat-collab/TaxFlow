@@ -113,6 +113,26 @@ export function getRecentPeriods(customYears: number[] = []): string[] {
   return list;
 }
 
+export function getPreviousPeriods(activePeriod: string, count = 12): string[] {
+  const { year, month } = splitPeriod(activePeriod);
+  let y = parseInt(year, 10);
+  let m = parseInt(month, 10);
+  if (!Number.isFinite(y) || !Number.isFinite(m)) {
+    y = 2569;
+    m = 12;
+  }
+  const result: string[] = [];
+  for (let i = 0; i < count; i++) {
+    m -= 1;
+    if (m < 1) {
+      m = 12;
+      y -= 1;
+    }
+    result.push(`${y}-${String(m).padStart(2, '0')}`);
+  }
+  return result;
+}
+
 export function getCurrentThaiDateStr(): string {
   const d = new Date();
   const dd = String(d.getDate()).padStart(2, '0');

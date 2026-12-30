@@ -370,6 +370,19 @@
           "type": "string",
           "maxLength": 120
         },
+        "billingMode": {
+          "type": "string",
+          "enum": ["all", "selected"]
+        },
+        "selectedInvoiceIds": {
+          "type": "array"
+        },
+        "carryOverInvoiceCount": {
+          "type": "number"
+        },
+        "carryOverAmount": {
+          "type": "number"
+        },
         "status": {
           "type": "string",
           "enum": ["awaiting", "matched", "over", "under", "partial"]

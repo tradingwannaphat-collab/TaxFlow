@@ -711,9 +711,20 @@ export async function deleteHandoverBatch(
 // ------------------------------------------------------------------
 // Billing Trackers
 // ------------------------------------------------------------------
+function sanitizeSelectedInvoiceIds(ids?: string[]): string[] {
+  return Array.from(
+    new Set(
+      (ids || [])
+        .map((id) => clipStr(id, 128).replace(/[^a-zA-Z0-9_-]/g, ''))
+        .filter(Boolean)
+    )
+  ).slice(0, 200);
+}
+
 function sanitizeBillingCore(
   data: Omit<BillingTracker, 'id' | 'createdAt' | 'updatedAt'>
 ) {
+  const mode = data.billingMode === 'selected' ? 'selected' : 'all';
   return {
     ownerId: data.ownerId,
     companyId: safeCompanyId(data.companyId),
@@ -731,6 +742,10 @@ function sanitizeBillingCore(
     billingSlipHandedOver: Boolean(data.billingSlipHandedOver),
     billingSlipHandoverDate: clipStr(data.billingSlipHandoverDate, FIELD_LIMITS.invoiceDate),
     billingSlipReceiver: clipStr(data.billingSlipReceiver, FIELD_LIMITS.leadName),
+    billingMode: mode,
+    selectedInvoiceIds: sanitizeSelectedInvoiceIds(data.selectedInvoiceIds),
+    carryOverInvoiceCount: Math.min(500, Math.max(0, Math.round(Number(data.carryOverInvoiceCount) || 0))),
+    carryOverAmount: roundMoney(data.carryOverAmount || 0),
     status: data.status,
     invoiceRefNote: clipStr(data.invoiceRefNote, FIELD_LIMITS.invoiceRefNote),
     remarks: clipStr(data.remarks, FIELD_LIMITS.remarks),
@@ -908,8 +923,49 @@ export async function updateBillingFull(
       billingSlipHandedOver: Boolean(patch.billingSlipHandedOver),
       billingSlipHandoverDate: clipStr(patch.billingSlipHandoverDate, FIELD_LIMITS.invoiceDate),
       billingSlipReceiver: clipStr(patch.billingSlipReceiver, FIELD_LIMITS.leadName),
+      billingMode: patch.billingMode === 'selected' ? 'selected' : 'all',
+      selectedInvoiceIds: sanitizeSelectedInvoiceIds(patch.selectedInvoiceIds),
+      carryOverInvoiceCount: Math.min(
+        500,
+        Math.max(0, Math.round(Number(patch.carryOverInvoiceCount) || 0))
+      ),
+      carryOverAmount: roundMoney(patch.carryOverAmount || 0),
       status: patch.status,
       invoiceRefNote: clipStr(patch.invoiceRefNote, FIELD_LIMITS.invoiceRefNote),
+      remarks: clipStr(patch.remarks, FIELD_LIMITS.remarks),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function updateBillingSelection(
+  id: string,
+  patch: {
+    billingMode: 'all' | 'selected';
+    selectedInvoiceIds: string[];
+    carryOverInvoiceCount: number;
+    carryOverAmount: number;
+    forecastAmount: number;
+    invoiceRefNote: string;
+    status: BillingTracker['status'];
+    remarks: string;
+  }
+): Promise<void> {
+  const path = `billingTrackers/${id}`;
+  try {
+    await updateDoc(doc(db, 'billingTrackers', id), {
+      billingMode: patch.billingMode === 'selected' ? 'selected' : 'all',
+      selectedInvoiceIds: sanitizeSelectedInvoiceIds(patch.selectedInvoiceIds),
+      carryOverInvoiceCount: Math.min(
+        500,
+        Math.max(0, Math.round(Number(patch.carryOverInvoiceCount) || 0))
+      ),
+      carryOverAmount: roundMoney(patch.carryOverAmount || 0),
+      forecastAmount: roundMoney(patch.forecastAmount),
+      invoiceRefNote: clipStr(patch.invoiceRefNote, FIELD_LIMITS.invoiceRefNote),
+      status: patch.status,
       remarks: clipStr(patch.remarks, FIELD_LIMITS.remarks),
       updatedAt: serverTimestamp(),
     });
@@ -957,6 +1013,13 @@ export async function bulkUpdateBillingTrackers(
             FIELD_LIMITS.invoiceDate
           ),
           billingSlipReceiver: clipStr(u.patch.billingSlipReceiver, FIELD_LIMITS.leadName),
+          billingMode: u.patch.billingMode === 'selected' ? 'selected' : 'all',
+          selectedInvoiceIds: sanitizeSelectedInvoiceIds(u.patch.selectedInvoiceIds),
+          carryOverInvoiceCount: Math.min(
+            500,
+            Math.max(0, Math.round(Number(u.patch.carryOverInvoiceCount) || 0))
+          ),
+          carryOverAmount: roundMoney(u.patch.carryOverAmount || 0),
           status: u.patch.status,
           invoiceRefNote: clipStr(u.patch.invoiceRefNote, FIELD_LIMITS.invoiceRefNote),
           remarks: clipStr(u.patch.remarks, FIELD_LIMITS.remarks),

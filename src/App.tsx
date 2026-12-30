@@ -59,7 +59,9 @@ import {
   deleteInvoice,
   deleteSupplierPayment,
   ensureOwnerShareGrant,
+  fetchBillingTrackers,
   fetchCompanySettings,
+  fetchInvoices,
   fetchOwnerShareStatus,
   getLocalMigrationSummary,
   migrateLocalDataToCloud,
@@ -78,6 +80,7 @@ import {
   updateBillingActual,
   updateBillingDocFlags,
   updateBillingFull,
+  updateBillingSelection,
   updateCompanyProfile,
   updateDocIssueFollowUp,
   updateDocIssueFull,
@@ -1061,6 +1064,30 @@ function WorkspaceApp({ user }: { user: User }) {
                     : 'อัปเดตสถานะใบวางบิลแล้ว'
                 );
               }}
+              onUpdateSelection={async (id, patch) => {
+                await updateBillingSelection(id, patch);
+                showToast(
+                  patch.billingMode === 'selected'
+                    ? patch.carryOverInvoiceCount > 0
+                      ? `บันทึกเงื่อนไขวางบิลแล้ว (${patch.selectedInvoiceIds.length} ใบ · ข้ามงวด ${patch.carryOverInvoiceCount} ใบ)`
+                      : `บันทึกเลือกวางบิล ${patch.selectedInvoiceIds.length} ใบแล้ว`
+                    : 'เปลี่ยนกลับไปใช้ทุกใบกำกับในงวดแล้ว'
+                );
+              }}
+              onLoadPeriodData={async (targetPeriod) => {
+                const [invRows, trackerRows] = await Promise.all([
+                  fetchInvoices(uid, targetPeriod),
+                  fetchBillingTrackers(uid, targetPeriod),
+                ]);
+                return {
+                  invoices: invRows.filter(
+                    (r) => (r.companyId || DEFAULT_COMPANY_ID) === activeCompany.id
+                  ),
+                  trackers: trackerRows.filter(
+                    (r) => (r.companyId || DEFAULT_COMPANY_ID) === activeCompany.id
+                  ),
+                };
+              }}
               onUpdateFull={async (id, patch) => {
                 await updateBillingFull(id, patch);
                 showToast('อัปเดตข้อมูลวางบิลแล้ว');
@@ -1089,6 +1116,26 @@ function WorkspaceApp({ user }: { user: User }) {
                   items.map((it) => ({ ...it, companyId: activeCompany.id }))
                 );
                 showToast(`ดึงยอดรอจ่ายใหม่ ${count} รายการ`);
+              }}
+              onSyncUpdatePending={async (creates, updates) => {
+                const [added, updated] = await Promise.all([
+                  creates.length > 0
+                    ? bulkCreateSupplierPayments(
+                        creates.map((it) => ({ ...it, companyId: activeCompany.id }))
+                      )
+                    : Promise.resolve(0),
+                  updates.length > 0
+                    ? bulkUpdateSupplierPayments(updates)
+                    : Promise.resolve(0),
+                ]);
+                const parts: string[] = [];
+                if (added > 0) parts.push(`เพิ่มใหม่ ${added}`);
+                if (updated > 0) parts.push(`อัปเดตยอดรอจ่าย ${updated}`);
+                showToast(
+                  parts.length > 0
+                    ? `ซิงก์ยอดรอจ่ายแล้ว (${parts.join(' · ')} รายการ)`
+                    : 'ยอดรอจ่ายตรงกับรายการวางบิลล่าสุดแล้ว'
+                );
               }}
               onBulkImportDelta={async (creates, updates, skippedCount) => {
                 const [added, updated] = await Promise.all([

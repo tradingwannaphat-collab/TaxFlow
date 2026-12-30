@@ -96,6 +96,12 @@ service cloud.firestore {
       return !('companyId' in data) || isValidId(data.companyId);
     }
 
+    function isValidSelectedInvoiceIds(ids) {
+      return ids is list
+        && ids.size() <= 200
+        && (ids.size() == 0 || (ids[0] is string && ids[0].size() <= 128));
+    }
+
     // ------------------------------------------------------------------
     // Entity Validation Blueprints (static only — no existing()/diff()/get())
     // ------------------------------------------------------------------
@@ -386,6 +392,10 @@ service cloud.firestore {
           'billingSlipHandedOver',
           'billingSlipHandoverDate',
           'billingSlipReceiver',
+          'billingMode',
+          'selectedInvoiceIds',
+          'carryOverInvoiceCount',
+          'carryOverAmount',
           'status',
           'invoiceRefNote',
           'remarks',
@@ -411,6 +421,10 @@ service cloud.firestore {
         && (!('billingSlipHandedOver' in data) || data.billingSlipHandedOver is bool)
         && (!('billingSlipHandoverDate' in data) || isBoundedString(data.billingSlipHandoverDate, 0, 20))
         && (!('billingSlipReceiver' in data) || isBoundedString(data.billingSlipReceiver, 0, 120))
+        && (!('billingMode' in data) || data.billingMode in ['all', 'selected'])
+        && (!('selectedInvoiceIds' in data) || isValidSelectedInvoiceIds(data.selectedInvoiceIds))
+        && (!('carryOverInvoiceCount' in data) || (data.carryOverInvoiceCount is int && data.carryOverInvoiceCount >= 0 && data.carryOverInvoiceCount <= 500))
+        && (!('carryOverAmount' in data) || isValidAmount(data.carryOverAmount))
         && data.status in ['awaiting', 'matched', 'over', 'under', 'partial']
         && isBoundedString(data.invoiceRefNote, 0, 200)
         && isBoundedString(data.remarks, 0, 300)
@@ -856,6 +870,10 @@ service cloud.firestore {
             'billingSlipHandedOver',
             'billingSlipHandoverDate',
             'billingSlipReceiver',
+            'billingMode',
+            'selectedInvoiceIds',
+            'carryOverInvoiceCount',
+            'carryOverAmount',
             'status',
             'invoiceRefNote',
             'remarks',
@@ -869,6 +887,19 @@ service cloud.firestore {
             'billingSlipHandedOver',
             'billingSlipHandoverDate',
             'billingSlipReceiver',
+            'updatedAt'
+          ])
+          ||
+          // Action 4: Update selected invoices & carry-over summary
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'billingMode',
+            'selectedInvoiceIds',
+            'carryOverInvoiceCount',
+            'carryOverAmount',
+            'forecastAmount',
+            'invoiceRefNote',
+            'status',
+            'remarks',
             'updatedAt'
           ])
         );

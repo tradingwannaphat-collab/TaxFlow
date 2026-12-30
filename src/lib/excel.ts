@@ -683,6 +683,12 @@ export function exportBillingComparisonExcel(
       ส่งมอบใบวางบิลให้บัญชีแล้ว: t.billingSlipHandedOver ? 'ส่งแล้ว' : 'ยังไม่ส่ง',
       วันที่ส่งมอบใบวางบิลให้บัญชี: t.billingSlipHandoverDate || '',
       ผู้รับใบวางบิลฝั่งบัญชี: t.billingSlipReceiver || '',
+      เงื่อนไขวางบิล:
+        t.billingMode === 'selected'
+          ? `เลือกเฉพาะ ${(t.selectedInvoiceIds || []).length} ใบ`
+          : 'ทั้งหมดในงวด',
+      จำนวนใบข้ามงวด: t.carryOverInvoiceCount || 0,
+      ยอดข้ามงวด: roundMoney(t.carryOverAmount || 0),
       สถานะ: BILLING_STATUS_META[t.status].label,
       อ้างอิงใบกำกับ: t.invoiceRefNote,
       หมายเหตุ: t.remarks,
