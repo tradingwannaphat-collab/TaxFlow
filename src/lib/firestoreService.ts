@@ -721,6 +721,12 @@ function sanitizeSelectedInvoiceIds(ids?: string[]): string[] {
   ).slice(0, 200);
 }
 
+function sanitizeCreditTermDays(val: unknown): number {
+  const num = Number(val);
+  if (!Number.isFinite(num)) return 30;
+  return Math.min(365, Math.max(0, Math.round(num)));
+}
+
 function sanitizeBillingCore(
   data: Omit<BillingTracker, 'id' | 'createdAt' | 'updatedAt'>
 ) {
@@ -731,7 +737,7 @@ function sanitizeBillingCore(
     period: cleanPeriod(data.period),
     vendorName: clipStr(data.vendorName || 'ไม่ระบุผู้ขาย', FIELD_LIMITS.vendorName),
     vendorTaxId: cleanTaxId(data.vendorTaxId),
-    creditTermDays: Math.min(365, Math.max(0, Number(data.creditTermDays) || 30)),
+    creditTermDays: sanitizeCreditTermDays(data.creditTermDays),
     expectedBillingDate: clipStr(data.expectedBillingDate, FIELD_LIMITS.invoiceDate),
     forecastAmount: roundMoney(data.forecastAmount),
     actualBillingDate: clipStr(data.actualBillingDate, FIELD_LIMITS.invoiceDate),
@@ -912,7 +918,7 @@ export async function updateBillingFull(
     await updateDoc(doc(db, 'billingTrackers', id), {
       vendorName: clipStr(patch.vendorName || 'ไม่ระบุผู้ขาย', FIELD_LIMITS.vendorName),
       vendorTaxId: cleanTaxId(patch.vendorTaxId),
-      creditTermDays: Math.min(365, Math.max(0, Number(patch.creditTermDays) || 30)),
+      creditTermDays: sanitizeCreditTermDays(patch.creditTermDays),
       expectedBillingDate: clipStr(patch.expectedBillingDate, FIELD_LIMITS.invoiceDate),
       forecastAmount: roundMoney(patch.forecastAmount),
       actualBillingDate: clipStr(patch.actualBillingDate, FIELD_LIMITS.invoiceDate),
@@ -999,7 +1005,7 @@ export async function bulkUpdateBillingTrackers(
         batch.update(doc(db, 'billingTrackers', u.id), {
           vendorName: clipStr(u.patch.vendorName || 'ไม่ระบุผู้ขาย', FIELD_LIMITS.vendorName),
           vendorTaxId: cleanTaxId(u.patch.vendorTaxId),
-          creditTermDays: Math.min(365, Math.max(0, Number(u.patch.creditTermDays) || 30)),
+          creditTermDays: sanitizeCreditTermDays(u.patch.creditTermDays),
           expectedBillingDate: clipStr(u.patch.expectedBillingDate, FIELD_LIMITS.invoiceDate),
           forecastAmount: roundMoney(u.patch.forecastAmount),
           actualBillingDate: clipStr(u.patch.actualBillingDate, FIELD_LIMITS.invoiceDate),

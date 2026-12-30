@@ -121,6 +121,29 @@ type DocStageFilter =
   | 'received_pending_send'
   | 'handed_over';
 
+const CREDIT_TERM_PRESETS: { value: number; label: string }[] = [
+  { value: 0, label: 'เงินสด' },
+  { value: 15, label: 'เครดิต 15 วัน' },
+  { value: 30, label: 'เครดิต 30 วัน' },
+  { value: 45, label: 'เครดิต 45 วัน' },
+  { value: 60, label: 'เครดิต 60 วัน' },
+];
+
+const PRESET_TERM_VALUES = new Set(CREDIT_TERM_PRESETS.map((p) => p.value));
+
+function parseCreditTermDays(raw: string | number): number {
+  const str = String(raw).trim();
+  if (str === '') return 30;
+  const num = Number(str);
+  if (!Number.isFinite(num)) return 30;
+  return Math.min(365, Math.max(0, Math.round(num)));
+}
+
+function formatCreditTermLabel(days: number): string {
+  if (days === 0) return 'เงินสด';
+  return `เครดิต ${days} วัน`;
+}
+
 export const BillingTrackerView: React.FC<BillingTrackerViewProps> = ({
   ownerId,
   period,
@@ -468,6 +491,7 @@ export const BillingTrackerView: React.FC<BillingTrackerViewProps> = ({
     setSaving(true);
     try {
       const fAmount = roundMoney(parseFloat(forecastForm.forecastAmount) || 0);
+      const termDays = parseCreditTermDays(forecastForm.creditTermDays);
       if (editingTracker) {
         const nextStatus = computeBillingStatus(
           fAmount,
@@ -477,7 +501,7 @@ export const BillingTrackerView: React.FC<BillingTrackerViewProps> = ({
         await onUpdateFull(editingTracker.id, {
           vendorName: forecastForm.vendorName,
           vendorTaxId: forecastForm.vendorTaxId,
-          creditTermDays: Number(forecastForm.creditTermDays) || 30,
+          creditTermDays: termDays,
           expectedBillingDate: forecastForm.expectedBillingDate,
           forecastAmount: fAmount,
           actualBillingDate: editingTracker.actualBillingDate,
@@ -502,7 +526,7 @@ export const BillingTrackerView: React.FC<BillingTrackerViewProps> = ({
           period,
           vendorName: forecastForm.vendorName,
           vendorTaxId: forecastForm.vendorTaxId,
-          creditTermDays: Number(forecastForm.creditTermDays) || 30,
+          creditTermDays: termDays,
           expectedBillingDate: forecastForm.expectedBillingDate,
           forecastAmount: fAmount,
           actualBillingDate: '',
@@ -1073,8 +1097,57 @@ export const BillingTrackerView: React.FC<BillingTrackerViewProps> = ({
                     <tr key={t.id} className="hover:bg-slate-50/70">
                       <td className="py-3 pl-5 pr-2 max-w-[260px]">
                         <div className="font-medium text-slate-900">{t.vendorName}</div>
-                        <div className="text-[11px] text-slate-500 font-mono tabular-nums">
-                          {t.vendorTaxId || '-'} · เครดิต {t.creditTermDays} วัน
+                        <div className="text-[11px] text-slate-500 font-mono tabular-nums flex flex-wrap items-center gap-x-1">
+                          <span>{t.vendorTaxId || '-'} ·</span>
+                          <select
+                            value={t.creditTermDays}
+                            aria-label={`เครดิต ${t.vendorName}`}
+                            onChange={async (e) => {
+                              const nextDays = parseCreditTermDays(e.target.value);
+                              if (nextDays === t.creditTermDays) return;
+                              try {
+                                await onUpdateFull(t.id, {
+                                  vendorName: t.vendorName,
+                                  vendorTaxId: t.vendorTaxId,
+                                  creditTermDays: nextDays,
+                                  expectedBillingDate: t.expectedBillingDate,
+                                  forecastAmount: t.forecastAmount,
+                                  actualBillingDate: t.actualBillingDate,
+                                  billingSlipNo: t.billingSlipNo,
+                                  actualAmount: t.actualAmount,
+                                  hasBillingSlipReceived: Boolean(t.hasBillingSlipReceived),
+                                  billingSlipScanReceived: Boolean(t.billingSlipScanReceived),
+                                  billingSlipHandedOver: Boolean(t.billingSlipHandedOver),
+                                  billingSlipHandoverDate: t.billingSlipHandoverDate || '',
+                                  billingSlipReceiver: t.billingSlipReceiver || '',
+                                  billingMode: t.billingMode || 'all',
+                                  selectedInvoiceIds: t.selectedInvoiceIds || [],
+                                  carryOverInvoiceCount: t.carryOverInvoiceCount || 0,
+                                  carryOverAmount: t.carryOverAmount || 0,
+                                  status: t.status,
+                                  invoiceRefNote: t.invoiceRefNote,
+                                  remarks: t.remarks,
+                                });
+                              } catch (err) {
+                                console.error('Failed to update credit term:', err);
+                                onError?.('อัปเดตเครดิตไม่สำเร็จ กรุณาลองใหม่อีกครั้ง');
+                              }
+                            }}
+                            className={`font-sans text-[11px] bg-transparent border border-transparent hover:border-slate-300 focus:border-[#1e3a5f] focus:bg-white rounded px-0.5 py-0 cursor-pointer focus:outline-none ${
+                              t.creditTermDays === 0 ? 'text-emerald-700 font-medium' : 'text-slate-600'
+                            }`}
+                          >
+                            {CREDIT_TERM_PRESETS.map((opt) => (
+                              <option key={opt.value} value={opt.value}>
+                                {opt.label}
+                              </option>
+                            ))}
+                            {!PRESET_TERM_VALUES.has(t.creditTermDays) && (
+                              <option value={t.creditTermDays}>
+                                {formatCreditTermLabel(t.creditTermDays)}
+                              </option>
+                            )}
+                          </select>
                         </div>
                         {t.invoiceRefNote && (
                           <div className="text-[11px] text-slate-500 font-mono truncate">
@@ -1296,17 +1369,43 @@ export const BillingTrackerView: React.FC<BillingTrackerViewProps> = ({
                   />
                 </div>
                 <div>
-                  <label className="block font-medium text-slate-700 mb-1">เครดิตเทอม (วัน)</label>
-                  <input
-                    type="number"
-                    min="0"
-                    max="365"
-                    value={forecastForm.creditTermDays}
-                    onChange={(e) =>
-                      setForecastForm((f) => ({ ...f, creditTermDays: e.target.value }))
+                  <label className="block font-medium text-slate-700 mb-1">เงื่อนไขเครดิต</label>
+                  <select
+                    value={
+                      PRESET_TERM_VALUES.has(parseCreditTermDays(forecastForm.creditTermDays))
+                        ? String(parseCreditTermDays(forecastForm.creditTermDays))
+                        : 'custom'
                     }
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg font-mono"
-                  />
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      if (val === 'custom') {
+                        setForecastForm((f) => ({ ...f, creditTermDays: '90' }));
+                      } else {
+                        setForecastForm((f) => ({ ...f, creditTermDays: val }));
+                      }
+                    }}
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
+                  >
+                    {CREDIT_TERM_PRESETS.map((opt) => (
+                      <option key={opt.value} value={String(opt.value)}>
+                        {opt.value === 0 ? 'เงินสด (0 วัน)' : opt.label}
+                      </option>
+                    ))}
+                    <option value="custom">กำหนดวันเอง</option>
+                  </select>
+                  {!PRESET_TERM_VALUES.has(parseCreditTermDays(forecastForm.creditTermDays)) && (
+                    <input
+                      type="number"
+                      min="0"
+                      max="365"
+                      value={forecastForm.creditTermDays}
+                      onChange={(e) =>
+                        setForecastForm((f) => ({ ...f, creditTermDays: e.target.value }))
+                      }
+                      placeholder="ระบุจำนวนวัน เช่น 7, 90"
+                      className="w-full mt-2 px-3 py-2 border border-slate-300 rounded-lg font-mono"
+                    />
+                  )}
                 </div>
               </div>
               <div className="grid grid-cols-2 gap-3">

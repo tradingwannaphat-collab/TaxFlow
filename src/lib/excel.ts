@@ -668,6 +668,8 @@ export function exportBillingComparisonExcel(
       ชื่อผู้ขาย: t.vendorName,
       เลขประจำตัวผู้เสียภาษี: t.vendorTaxId,
       เครดิตเทอม_วัน: t.creditTermDays,
+      เงื่อนไขชำระเงิน:
+        t.creditTermDays === 0 ? 'เงินสด' : `เครดิต ${t.creditTermDays} วัน`,
       วันที่นัดวางบิล: t.expectedBillingDate,
       ยอดคาดการณ์รวมVAT: t.forecastAmount,
       วันที่มาวางบิลจริง: t.actualBillingDate,
